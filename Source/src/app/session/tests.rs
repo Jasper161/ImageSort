@@ -9,6 +9,70 @@ use crate::ui as chrome;
 use super::*;
 
 #[test]
+fn raw_zoom_switches_to_sensor_dimensions_and_requests_native_tiles_in_ram_saving_mode() {
+    use crate::preview::{DetailRequest, PixelRegion};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().to_owned();
+    std::fs::write(path.join("photo.dng"), crate::preview::dng_fixture(true)).unwrap();
+    let ctx = egui::Context::default();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    session.set_ram_saving(true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.scanning() {
+        session.poll(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    session.request_preview(&ctx, egui::vec2(640.0, 480.0), false);
+    while session.fit_pending {
+        session.poll_preview(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(session.preview.as_ref().unwrap().oriented, [6, 8]);
+    session.viewer.native();
+    session.request_detail(DetailRequest {
+        region: PixelRegion {
+            origin: [0, 0],
+            size: [6, 8],
+        },
+        divisor: 1,
+    });
+    let generation = session.generation;
+    session.request_preview(&ctx, egui::vec2(900.0, 680.0), false);
+    assert_eq!(session.generation, generation);
+    while session.viewer.pending {
+        session.poll_preview(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(session.raw_detail_ready);
+    assert!(session.viewer.is_native());
+    assert_eq!(session.preview.as_ref().unwrap().oriented, [24, 32]);
+    session.request_preview(&ctx, egui::vec2(900.0, 680.0), false);
+    assert_eq!(session.preview.as_ref().unwrap().oriented, [24, 32]);
+
+    let region = PixelRegion {
+        origin: [10, 13],
+        size: [6, 8],
+    };
+    session.request_detail(DetailRequest { region, divisor: 1 });
+    let result = session
+        .workers
+        .browser
+        .results
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let tile = result.pixels.unwrap();
+    assert_eq!(tile.region, region);
+    assert_eq!(tile.image.size, region.size);
+    assert_eq!(tile.divisor, 1);
+}
+
+#[test]
 fn source_scan_chooses_raw_only_for_all_raw_cards() {
     for (raw_count, has_jpeg, expected) in [
         (1, false, PhotoMode::RawOnly),

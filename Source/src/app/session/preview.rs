@@ -1,7 +1,7 @@
 use eframe::egui::{self, Vec2};
 
 use crate::browse::{Key, MAX_LOOKAHEAD, Pixels};
-use crate::catalog::{PhotoId, SourceFile};
+use crate::catalog::{Kind, PhotoId, SourceFile};
 use crate::memory;
 use crate::preview::{DetailRequest, Histogram, Preview, Representation};
 
@@ -23,6 +23,21 @@ impl Session {
                     ));
                     self.snapshot = true;
                 }
+            } else if result.key.file.kind == Kind::Raw
+                && result.key.representation == Representation::Detail
+                && let Ok(preview) = &result.pixels
+            {
+                let previous = self
+                    .preview
+                    .as_ref()
+                    .map_or(preview.oriented, |previous| previous.oriented);
+                self.viewer.replace_resolution(previous, preview.oriented);
+                self.preview = Some(Self::upload_texture(
+                    ctx,
+                    preview,
+                    Some(preview.fit_histogram()),
+                ));
+                self.raw_detail_ready = true;
             } else if result.key.representation.is_detail() {
                 self.viewer.detail_ready(result.pixels);
             } else {
@@ -86,6 +101,7 @@ impl Session {
     pub(super) fn invalidate_preview(&mut self, keep_prefetch: bool) {
         self.workers.browser.request_histogram(None);
         self.preview = None;
+        self.raw_detail_ready = false;
         self.snapshot = false;
         self.preview_error = None;
         self.requested_viewport = None;
@@ -97,6 +113,7 @@ impl Session {
             self.workers.browser.invalidate(self.generation);
             self.clear_prefetch();
         }
+        self.workers.browser.release_raw_detail();
         self.viewer.fit();
     }
 
@@ -172,6 +189,18 @@ impl Session {
                 }
             }
             return;
+        }
+        if self.viewer.pending
+            && self
+                .preview_file()
+                .is_some_and(|file| file.kind == Kind::Raw)
+        {
+            // A layout change can wait while the RAW worker develops the sensor image.
+            return;
+        }
+        if self.raw_detail_ready {
+            // The sensor rendering also supplies the fit texture after upgrading the RAW view.
+            self.requested_viewport = Some(viewport);
         }
         if self.requested_viewport != Some(viewport)
             && let Some(file) = self.preview_file().cloned()
@@ -385,6 +414,14 @@ impl Session {
             && !self.fit_pending
             && let Some(file) = self.preview_file().cloned()
         {
+            let representation = if file.kind == Kind::Raw && !self.raw_detail_ready {
+                if self.viewer.pending {
+                    return;
+                }
+                Representation::Detail
+            } else {
+                Representation::Region(request)
+            };
             self.generation += 1;
             self.workers.browser.invalidate(self.generation);
             self.clear_prefetch();
@@ -393,7 +430,7 @@ impl Session {
                 self.generation,
                 Key {
                     file,
-                    representation: Representation::Region(request),
+                    representation,
                 },
             );
         }
@@ -404,6 +441,9 @@ impl Session {
             self.generation += 1;
             self.workers.browser.invalidate(self.generation);
             self.clear_prefetch();
+        }
+        if self.ram_saving {
+            self.workers.browser.release_raw_detail();
         }
         self.viewer.fit();
     }

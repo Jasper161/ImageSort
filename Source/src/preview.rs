@@ -7,7 +7,9 @@ use turbojpeg::{
 };
 
 mod camera_raw;
-pub use camera_raw::decode_raw;
+#[cfg(test)]
+pub(crate) use camera_raw::tests::dng_fixture;
+pub use camera_raw::{RawImage, decode_raw};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Representation {

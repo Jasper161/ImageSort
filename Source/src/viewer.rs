@@ -13,6 +13,7 @@ pub const DETAIL_TEXTURE_BYTES: usize = MAX_TILES * TILE * TILE * 4;
 pub struct Viewer {
     scale: Option<f32>,
     pan: Vec2,
+    zoom_anchor: Vec2,
     detail: Option<Arc<Preview>>,
     requested: bool,
     pub detail_error: Option<String>,
@@ -38,6 +39,7 @@ impl Viewer {
     pub fn native(&mut self) {
         self.scale = Some(1.0);
         self.pan = Vec2::ZERO;
+        self.zoom_anchor = Vec2::ZERO;
         self.requested = true;
         self.detail_error = None;
     }
@@ -52,7 +54,8 @@ impl Viewer {
         self.native();
         if scale.is_finite() && scale > 0.0 {
             let old_pan = clamp_pan(old_pan, native_size * scale, viewport_size);
-            let pan = zoom_pan(old_pan, pointer - viewport.center(), scale, 1.0);
+            self.zoom_anchor = pointer - viewport.center();
+            let pan = zoom_pan(old_pan, self.zoom_anchor, scale, 1.0);
             self.pan = clamp_pan(pan, native_size, viewport_size);
         }
     }
@@ -63,6 +66,21 @@ impl Viewer {
 
     pub fn is_fit(&self) -> bool {
         self.scale.is_none()
+    }
+
+    pub fn replace_resolution(&mut self, previous: [usize; 2], sensor: [usize; 2]) {
+        if let Some(scale) = self.scale {
+            let ratio = as_vec(sensor) / as_vec(previous);
+            // Keep 1:1 zoom in sensor pixels and keep other zoom levels visually stable.
+            let next = if self.is_native() {
+                scale
+            } else {
+                scale / ratio.x.max(ratio.y)
+            };
+            self.pan = self.zoom_anchor + (self.pan - self.zoom_anchor) * ratio * (next / scale);
+            self.scale = Some(next);
+        }
+        self.release_detail();
     }
 
     pub fn step_zoom(&mut self, viewport: Vec2, oriented: [usize; 2], ppp: f32, steps: i8) {
@@ -76,6 +94,7 @@ impl Viewer {
         let scale = self.scale.unwrap_or(fit);
         let next = (scale * factor).clamp(fit.min(0.05), fit.max(4.0));
         self.pan = zoom_pan(self.pan, anchor, scale, next);
+        self.zoom_anchor = anchor;
         self.scale = Some(next);
         self.requested |= next > fit * 1.001;
         next
@@ -157,6 +176,7 @@ impl Viewer {
             }
             if response.dragged_by(egui::PointerButton::Primary) {
                 self.pan += ui.input(|input| input.pointer.delta());
+                self.zoom_anchor = Vec2::ZERO;
             }
         }
         let size = native * scale;

@@ -148,6 +148,7 @@ struct State {
     previews: Mutex<Cache<Key, Pixels>>,
     thumbnails: Mutex<Cache<Key, Pixels>>,
     compressed: Mutex<Cache<SourceFile, Arc<Vec<u8>>>>,
+    raw_detail: Mutex<Option<(SourceFile, Arc<preview::RawImage>)>>,
     depths: Mutex<Cache<SourceFile, Option<u8>>>,
 }
 
@@ -348,6 +349,7 @@ impl Browser {
             previews: Mutex::new(Cache::new(fit_budget, 1024)),
             thumbnails: Mutex::new(Cache::new(THUMBNAIL_CACHE_BYTES, 1024)),
             compressed: Mutex::new(Cache::new(ORIGINAL_CACHE_BYTES, 128)),
+            raw_detail: Mutex::default(),
             depths: Mutex::new(Cache::new(4096, 1024)),
         });
         let browser = Self {
@@ -417,6 +419,7 @@ impl Browser {
 
     pub fn disconnect(&self, generation: u64) {
         self.invalidate(generation);
+        self.release_raw_detail();
         self.state.selection.fetch_add(1, Relaxed);
         self.foreground.clear();
         self.background.clear();
@@ -427,6 +430,10 @@ impl Browser {
     pub fn invalidate(&self, generation: u64) {
         self.invalidate_visible(generation);
         self.cancel_prefetch();
+    }
+
+    pub fn release_raw_detail(&self) {
+        *self.state.raw_detail.lock().unwrap() = None;
     }
 
     pub fn invalidate_visible(&self, generation: u64) {
@@ -818,6 +825,20 @@ impl Decoder {
         if let Some(cached) = self.cached(key) {
             return cached;
         }
+        let raw_detail = key.file.kind == Kind::Raw && key.representation.is_detail();
+        if raw_detail {
+            let cached = self
+                .state
+                .raw_detail
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|(file, _)| *file == key.file)
+                .map(|(_, image)| image.clone());
+            if let Some(image) = cached {
+                return image.render(key.representation, &current).map(Arc::new);
+            }
+        }
         let pixels = if let Some(preview) = self.disk_preview(key, &visible, &current)? {
             Ok(Arc::new(preview))
         } else {
@@ -843,13 +864,25 @@ impl Decoder {
                 Kind::Jpeg => {
                     preview::decode_current(&bytes, key.representation, ram_saving, &current)
                 }
-                Kind::Raw => preview::decode_raw(
-                    bytes,
-                    &key.file.relative,
-                    key.representation,
-                    ram_saving,
-                    &current,
-                ),
+                Kind::Raw if raw_detail => {
+                    let image = Arc::new(preview::RawImage::load(
+                        bytes,
+                        &key.file.relative,
+                        false,
+                        &current,
+                    )?);
+                    {
+                        let mut cached = self.state.raw_detail.lock().unwrap();
+                        if !current() {
+                            return Err("Preview request changed".into());
+                        }
+                        *cached = Some((key.file.clone(), image.clone()));
+                    }
+                    image.render(key.representation, &current)
+                }
+                Kind::Raw => {
+                    preview::decode_raw(bytes, &key.file.relative, key.representation, &current)
+                }
             }
             .map(Arc::new)
         };
