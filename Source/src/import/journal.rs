@@ -1,0 +1,525 @@
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::Settings;
+use super::model::{Folder, Job};
+use super::review::{Decision, PhotoReview, Review};
+use crate::catalog::Pairing;
+use crate::language::Language;
+use crate::theme::Theme;
+
+pub struct Journal {
+    db: Connection,
+    _lock: File,
+}
+
+impl Journal {
+    pub fn open(directory: &Path) -> io::Result<Self> {
+        fs::create_dir_all(directory)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("import.lock"))?;
+        lock.try_lock().map_err(|error| {
+            io::Error::other(format!(
+                "Could not lock the import journal. Close other ImageSort instances. {error}"
+            ))
+        })?;
+        let db = Connection::open(directory.join("import.sqlite3")).map_err(sql)?;
+        let mode: String = db
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(sql)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(io::Error::other("SQLite could not enable WAL mode"));
+        }
+        db.execute_batch(
+            "PRAGMA synchronous=FULL;
+             CREATE TABLE IF NOT EXISTS import_jobs (
+                 id TEXT PRIMARY KEY,
+                 record BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS last_source (
+                 id INTEGER PRIMARY KEY CHECK(id = 1),
+                 folder BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS last_destination (
+                 id INTEGER PRIMARY KEY CHECK(id = 1),
+                 folder BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS app_settings (
+                 id INTEGER PRIMARY KEY CHECK(id = 1),
+                 language TEXT NOT NULL,
+                 ram_saving INTEGER CHECK(ram_saving IN (0, 1)),
+                 theme TEXT NOT NULL DEFAULT 'classic'
+             );
+             CREATE TABLE IF NOT EXISTS review_sessions (
+                 id TEXT PRIMARY KEY,
+                 cursor TEXT,
+                 complete INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS review_catalog (
+                 session TEXT NOT NULL,
+                 photo TEXT NOT NULL,
+                 record BLOB NOT NULL,
+                 PRIMARY KEY (session, photo)
+             );
+             CREATE TABLE IF NOT EXISTS review_views (
+                 session TEXT NOT NULL,
+                 photo TEXT NOT NULL,
+                 PRIMARY KEY (session, photo)
+             );
+             CREATE TABLE IF NOT EXISTS photo_review (
+                 session TEXT NOT NULL,
+                 photo TEXT NOT NULL,
+                 record BLOB NOT NULL,
+                 PRIMARY KEY (session, photo)
+             );",
+        )
+        .map_err(sql)?;
+        for (name, migration) in [
+            (
+                "ram_saving",
+                "ALTER TABLE app_settings ADD COLUMN ram_saving INTEGER CHECK(ram_saving IN (0, 1))",
+            ),
+            (
+                "theme",
+                "ALTER TABLE app_settings ADD COLUMN theme TEXT NOT NULL DEFAULT 'classic'",
+            ),
+        ] {
+            let exists = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_settings') WHERE name=?1)",
+                    [name],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql)?;
+            if !exists {
+                db.execute(migration, []).map_err(sql)?;
+            }
+        }
+        Ok(Self { db, _lock: lock })
+    }
+
+    pub fn settings(&self) -> io::Result<Settings> {
+        self.db
+            .query_row(
+                "SELECT language, ram_saving, theme FROM app_settings WHERE id=1",
+                [],
+                |row| {
+                    let language: String = row.get(0)?;
+                    let theme: String = row.get(2)?;
+                    Ok(Settings {
+                        language: Language::from_code(&language).unwrap_or_default(),
+                        ram_saving: row.get(1)?,
+                        theme: Theme::from_code(&theme).unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()
+            .map(|settings| settings.unwrap_or_default())
+            .map_err(sql)
+    }
+
+    pub fn save_settings(&self, settings: Settings) -> io::Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO app_settings (id, language, ram_saving, theme)
+                 VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET
+                    language=excluded.language,
+                    ram_saving=excluded.ram_saving,
+                    theme=excluded.theme",
+                params![
+                    settings.language.code(),
+                    settings.ram_saving,
+                    settings.theme.code(),
+                ],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn list(&self) -> io::Result<Vec<Job>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT record FROM import_jobs ORDER BY rowid")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(sql)?;
+        rows.map(|row| Ok(serde_json::from_slice(&row.map_err(sql)?)?))
+            .collect()
+    }
+
+    pub fn last_source(&self) -> io::Result<Option<Folder>> {
+        self.db
+            .query_row("SELECT folder FROM last_source WHERE id=1", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .optional()
+            .map_err(sql)?
+            .map(|blob| serde_json::from_slice(&blob).map_err(io::Error::from))
+            .transpose()
+    }
+
+    pub fn open_review(&mut self, folder: &Folder) -> io::Result<Review> {
+        let session = folder.session_key();
+        let tx = self.db.transaction().map_err(sql)?;
+        tx.execute(
+            "INSERT INTO review_sessions (id) VALUES (?1) ON CONFLICT(id) DO NOTHING",
+            [&session],
+        )
+        .map_err(sql)?;
+        save_source(&tx, folder)?;
+        let (cursor, complete) = tx
+            .query_row(
+                "SELECT cursor, complete FROM review_sessions WHERE id=?1",
+                [&session],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql)?;
+        let mut review = Review {
+            folder: folder.clone(),
+            records: Vec::new(),
+            cursor,
+            viewed: Default::default(),
+            skipped: Default::default(),
+            choices: Default::default(),
+            accepted: Default::default(),
+            complete,
+        };
+        {
+            let mut views = tx
+                .prepare("SELECT photo FROM review_views WHERE session=?1")
+                .map_err(sql)?;
+            for photo in views.query_map([&session], |row| row.get(0)).map_err(sql)? {
+                review.viewed.insert(photo.map_err(sql)?);
+            }
+            let mut catalog = tx
+                .prepare("SELECT record FROM review_catalog WHERE session=?1 ORDER BY rowid")
+                .map_err(sql)?;
+            for row in catalog
+                .query_map([&session], |row| row.get::<_, Vec<u8>>(0))
+                .map_err(sql)?
+            {
+                review
+                    .records
+                    .push(serde_json::from_slice(&row.map_err(sql)?)?);
+            }
+            let mut decisions = tx
+                .prepare("SELECT photo, record FROM photo_review WHERE session=?1")
+                .map_err(sql)?;
+            for row in decisions
+                .query_map([&session], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })
+                .map_err(sql)?
+            {
+                let (photo, record) = row.map_err(sql)?;
+                let decision: PhotoReview = serde_json::from_slice(&record)?;
+                if decision.skipped {
+                    review.skipped.insert(photo.clone());
+                    review.viewed.insert(photo.clone());
+                }
+                if let Some(choice) = decision.choice {
+                    review.choices.insert(photo.clone(), choice);
+                }
+                if let Some(job) = decision.accepted {
+                    review.viewed.insert(photo.clone());
+                    review.accepted.insert(photo, job);
+                }
+            }
+        }
+        tx.commit().map_err(sql)?;
+        Ok(review)
+    }
+
+    pub fn remember_location(&self, folder: &Folder) -> io::Result<()> {
+        save_source(&self.db, folder)
+    }
+
+    pub fn catalog(
+        &mut self,
+        session: &str,
+        records: &[Pairing],
+        complete: bool,
+        seen: Option<&HashSet<String>>,
+    ) -> io::Result<()> {
+        let tx = self.db.transaction().map_err(sql)?;
+        {
+            let mut insert = tx
+                .prepare_cached(
+                    "INSERT INTO review_catalog (session, photo, record) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(session, photo) DO UPDATE SET record=excluded.record",
+                )
+                .map_err(sql)?;
+            for record in records {
+                insert
+                    .execute(params![
+                        session,
+                        record.review_key(),
+                        serde_json::to_vec(record)?
+                    ])
+                    .map_err(sql)?;
+            }
+        }
+        if let Some(seen) = seen {
+            let stale = {
+                let mut catalog = tx
+                    .prepare("SELECT photo FROM review_catalog WHERE session=?1")
+                    .map_err(sql)?;
+                catalog
+                    .query_map([session], |row| row.get::<_, String>(0))
+                    .map_err(sql)?
+                    .filter_map(|result| match result {
+                        Ok(key) if seen.contains(&key) => None,
+                        result => Some(result),
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sql)?
+            };
+            let mut remove = tx
+                .prepare("DELETE FROM review_catalog WHERE session=?1 AND photo=?2")
+                .map_err(sql)?;
+            for photo in stale {
+                remove.execute(params![session, photo]).map_err(sql)?;
+            }
+        }
+        tx.execute(
+            "UPDATE review_sessions SET complete=?2 WHERE id=?1",
+            params![session, complete],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    pub fn identity_sample(&self, session: &str) -> io::Result<Vec<Pairing>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT record FROM review_catalog WHERE session=?1 ORDER BY rowid LIMIT 12")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([session], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(sql)?;
+        rows.map(|row| Ok(serde_json::from_slice(&row.map_err(sql)?)?))
+            .collect()
+    }
+
+    pub fn progress(
+        &mut self,
+        session: &str,
+        cursor: Option<&str>,
+        viewed: &[String],
+    ) -> io::Result<()> {
+        let tx = self.db.transaction().map_err(sql)?;
+        if let Some(photo) = cursor {
+            tx.execute(
+                "UPDATE review_sessions SET cursor=?2 WHERE id=?1",
+                params![session, photo],
+            )
+            .map_err(sql)?;
+        }
+        if !viewed.is_empty() {
+            let mut insert = tx
+                .prepare_cached(
+                    "INSERT INTO review_views (session, photo) VALUES (?1, ?2)
+                 ON CONFLICT(session, photo) DO NOTHING",
+                )
+                .map_err(sql)?;
+            for photo in viewed {
+                insert.execute(params![session, photo]).map_err(sql)?;
+            }
+        }
+        tx.commit().map_err(sql)
+    }
+
+    pub fn decision(&mut self, session: &str, photo: &str, decision: Decision) -> io::Result<()> {
+        let tx = self.db.transaction().map_err(sql)?;
+        let mut review = photo_review(&tx, session, photo)?;
+        match decision {
+            Decision::Skip => review.skipped = true,
+            Decision::Choose(files) => review.choice = Some(files),
+        }
+        save_photo_review(&tx, session, photo, &review)?;
+        tx.commit().map_err(sql)
+    }
+
+    pub fn last_destination(&self) -> io::Result<Option<Folder>> {
+        self.db
+            .query_row(
+                "SELECT folder FROM last_destination WHERE id=1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map_err(sql)?
+            .map(|blob| serde_json::from_slice(&blob).map_err(io::Error::from))
+            .transpose()
+    }
+
+    pub fn save_destination(&self, folder: &Folder) -> io::Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO last_destination (id, folder) VALUES (1, ?1)
+                 ON CONFLICT(id) DO UPDATE SET folder=excluded.folder",
+                [serde_json::to_vec(folder)?],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn accept(&mut self, job: &Job) -> io::Result<Job> {
+        self.accept_before_commit(job, || {})
+    }
+
+    #[cfg(test)]
+    pub(super) fn accept_before_commit(
+        &mut self,
+        job: &Job,
+        before_commit: impl FnOnce(),
+    ) -> io::Result<Job> {
+        self.accept_inner(job, None, before_commit)
+    }
+
+    pub fn accept_review(&mut self, job: &Job, session: &str) -> io::Result<Job> {
+        self.accept_inner(job, Some(session), || {})
+    }
+
+    fn accept_inner(
+        &mut self,
+        job: &Job,
+        session: Option<&str>,
+        before_commit: impl FnOnce(),
+    ) -> io::Result<Job> {
+        let tx = self.db.transaction().map_err(sql)?;
+        tx.execute(
+            "INSERT INTO import_jobs (id, record) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING",
+            params![job.id, serde_json::to_vec(job)?],
+        )
+        .map_err(sql)?;
+        let durable =
+            read(&tx, &job.id)?.ok_or_else(|| io::Error::other("Missing accepted row"))?;
+        if let Some(session) = session {
+            let photo = job.members[0].source.review_key();
+            let mut review = photo_review(&tx, session, &photo)?;
+            review.skipped = false;
+            review.accepted = Some(job.id.clone());
+            save_photo_review(&tx, session, &photo, &review)?;
+        }
+        before_commit();
+        tx.commit().map_err(sql)?;
+        Ok(durable)
+    }
+
+    pub fn save(&mut self, job: &Job) -> io::Result<()> {
+        let written = self
+            .db
+            .execute(
+                "UPDATE import_jobs SET record=?2 WHERE id=?1",
+                params![job.id, serde_json::to_vec(job)?],
+            )
+            .map_err(sql)?;
+        if written != 1 {
+            return Err(io::Error::other(
+                "The accepted job disappeared from the journal",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn finish_undo(&mut self, job: &Job) -> io::Result<()> {
+        let session = job.source.session_key();
+        let photo = job.members[0].source.review_key();
+        let tx = self.db.transaction().map_err(sql)?;
+        let mut review = photo_review(&tx, &session, &photo)?;
+        if review.accepted.as_deref() == Some(&job.id) {
+            review.accepted = None;
+            save_photo_review(&tx, &session, &photo, &review)?;
+            tx.execute(
+                "INSERT INTO review_views (session, photo) VALUES (?1, ?2)
+                 ON CONFLICT(session, photo) DO NOTHING",
+                params![session, photo],
+            )
+            .map_err(sql)?;
+        }
+        tx.execute("DELETE FROM import_jobs WHERE id=?1", [&job.id])
+            .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+}
+
+fn photo_review(db: &Connection, session: &str, photo: &str) -> io::Result<PhotoReview> {
+    let record = db
+        .query_row(
+            "SELECT record FROM photo_review WHERE session=?1 AND photo=?2",
+            params![session, photo],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    Ok(match record {
+        Some(record) => serde_json::from_slice(&record)?,
+        None => PhotoReview::default(),
+    })
+}
+
+fn save_source(db: &Connection, folder: &Folder) -> io::Result<()> {
+    db.execute(
+        "INSERT INTO last_source (id, folder) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET folder=excluded.folder",
+        [serde_json::to_vec(folder)?],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+fn save_photo_review(
+    db: &Connection,
+    session: &str,
+    photo: &str,
+    review: &PhotoReview,
+) -> io::Result<()> {
+    db.execute(
+        "INSERT INTO photo_review (session, photo, record) VALUES (?1, ?2, ?3)
+         ON CONFLICT(session, photo) DO UPDATE SET record=excluded.record",
+        params![session, photo, serde_json::to_vec(review)?],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+fn read(db: &Connection, id: &str) -> io::Result<Option<Job>> {
+    let row = db
+        .query_row("SELECT record FROM import_jobs WHERE id=?1", [id], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })
+        .optional()
+        .map_err(sql)?;
+    row.map(|blob| Ok(serde_json::from_slice(&blob)?))
+        .transpose()
+}
+
+pub fn location() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "linux")]
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")));
+    let base = base
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("Could not find the local application state directory"))?;
+    Ok(base.join("ImageSort"))
+}
+
+fn sql(error: rusqlite::Error) -> io::Error {
+    io::Error::other(error)
+}

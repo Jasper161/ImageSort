@@ -1,0 +1,20 @@
+# Cargo build outputs
+/target/
+/Source/target/
+
+# Local IDE and desktop files
+/.idea/
+/Source/.idea/
+.vs/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ImageSort runtime data and temporary transfers
+import.lock
+import.sqlite3
+import.sqlite3-shm
+import.sqlite3-wal
+preview-cache-v1/
+.imagesort-*.part
+ImageSort-Undo/

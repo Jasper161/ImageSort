@@ -1,0 +1,1084 @@
+use std::time::Duration;
+
+use eframe::egui::{Color32, Rect};
+
+use crate::preview::Representation;
+use crate::source::FileIdentity;
+use crate::ui as chrome;
+
+use super::*;
+
+#[test]
+fn source_scan_chooses_raw_only_for_all_raw_cards() {
+    for (raw_count, has_jpeg, expected) in [
+        (1, false, PhotoMode::RawOnly),
+        (100, true, PhotoMode::Hybrid),
+        (0, true, PhotoMode::Hybrid),
+        (0, false, PhotoMode::Hybrid),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let path = temp.path().to_owned();
+        std::fs::write(path.join("note.txt"), b"Other card files").unwrap();
+        for index in 0..raw_count {
+            std::fs::write(path.join(format!("photo{index:02}.NEF")), b"RAW").unwrap();
+        }
+        if has_jpeg {
+            std::fs::write(path.join("photo00.JPG"), b"JPEG").unwrap();
+        }
+        let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+        let mut session = Session::new(path, workers);
+        assert!(session.checking_photo_mode());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.scanning() {
+            session.poll(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(session.photo_mode(), expected);
+        assert!(!session.checking_photo_mode());
+    }
+}
+
+#[test]
+fn manual_source_modes_filter_the_view_and_import_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let path = temp.path().to_owned();
+    let raw_count = 4;
+    for index in 1..=raw_count {
+        std::fs::write(path.join(format!("photo{index:02}.NEF")), b"RAW").unwrap();
+    }
+    for name in ["photo00.JPG", "PHOTO02.jpeg"] {
+        std::fs::write(path.join(name), b"JPEG").unwrap();
+    }
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.scanning() {
+        session.poll(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    session.go_to(2);
+    let pair = session.current().unwrap();
+    assert_eq!(session.preview_file().unwrap().kind, Kind::Jpeg);
+    assert_eq!(
+        session
+            .members(pair)
+            .iter()
+            .map(|file| file.kind)
+            .collect::<Vec<_>>(),
+        [Kind::Jpeg, Kind::Raw],
+    );
+    session.select(1);
+    assert_eq!(session.preview_file().unwrap().kind, Kind::Raw);
+    session.go_to(0);
+
+    session.set_photo_mode(PhotoMode::RawOnly);
+    assert_eq!(session.visible_count(), raw_count);
+    assert!(session.members(PhotoId(0)).is_empty());
+    assert!(session.preview_file_at(PhotoId(0)).is_none());
+    assert_eq!(session.current(), Some(PhotoId(1)));
+    session.select(1);
+    assert_eq!(session.current(), Some(pair));
+    assert_eq!(session.preview_file().unwrap().kind, Kind::Raw);
+    assert_eq!(
+        session.members(pair),
+        [session.preview_file().unwrap().clone()]
+    );
+    session.reverse_order = true;
+    assert_eq!(session.filmstrip_row(pair.0), Some(raw_count - 2));
+    session.select(1);
+    assert_eq!(session.current(), Some(PhotoId(1)));
+    session.select(1);
+    assert_eq!(session.current(), Some(PhotoId(1)));
+
+    session.set_photo_mode(PhotoMode::JpegOnly);
+    assert_eq!(session.filtered_kind(), Some(Kind::Jpeg));
+    assert_eq!(session.visible_count(), 2);
+    assert!(session.members(PhotoId(1)).is_empty());
+    assert!(session.preview_file_at(PhotoId(1)).is_none());
+    assert_eq!(session.current(), Some(pair));
+    assert_eq!(session.filmstrip_index(0), pair.0);
+    assert_eq!(session.preview_file().unwrap().kind, Kind::Jpeg);
+    assert_eq!(
+        session.members(pair),
+        [session.preview_file().unwrap().clone()]
+    );
+    session.select(1);
+    assert_eq!(session.current(), Some(PhotoId(0)));
+    session.go_to(1);
+    assert_eq!(session.current(), Some(PhotoId(0)));
+}
+
+#[test]
+fn imported_grid_loads_thumbnails_and_opens_the_selected_photo_on_double_click() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    chrome::install(&ctx);
+    let path = temp.path().to_owned();
+    let data = crate::preview::tests::jpeg_fixture();
+    let root = crate::source::Root::open(&path).unwrap();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new_gallery(path.clone(), workers);
+    for name in ["one.jpg", "two.jpg", "three.jpg"] {
+        std::fs::write(path.join(name), &data).unwrap();
+        let relative = std::path::PathBuf::from(name);
+        let file = root.open_file(&relative).unwrap();
+        let meta = file.metadata().unwrap();
+        session.records.push(Pairing::JpegOnly(SourceFile {
+            relative,
+            kind: crate::catalog::Kind::Jpeg,
+            len: meta.len(),
+            modified: meta.modified().unwrap(),
+            identity: crate::source::file_identity(&file).unwrap(),
+        }));
+    }
+    session.current = Some(PhotoId(0));
+
+    let time = std::cell::Cell::new(0.0);
+    let frame = |session: &mut Session, events| {
+        let mut open = false;
+        time.set(time.get() + 0.03);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 640.0),
+                )),
+                time: Some(time.get()),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                open = session.show_gallery_grid(ctx, true, false).0;
+            },
+        );
+        (open, output)
+    };
+    let (open, output) = frame(&mut session, vec![]);
+    assert!(!open);
+    assert_eq!(session.prefetch.len(), 3);
+    assert!(
+        session
+            .prefetch
+            .iter()
+            .all(|key| key.representation == Representation::Thumbnail)
+    );
+    assert!(!session.fit_pending);
+    let caption = |name: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == name => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("thumbnail caption")
+    };
+    let first = caption("one.jpg");
+    let second = caption("two.jpg");
+    assert!(second.x > first.x && (second.y - first.y).abs() < 1.0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let thumbnail = session.thumbnail_key(1).unwrap();
+    while !session
+        .workers
+        .browser
+        .cached(&thumbnail)
+        .is_some_and(|pixels| pixels.is_ok())
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let click = |session: &mut Session| {
+        frame(session, vec![egui::Event::PointerMoved(second)]);
+        let event = |pressed| egui::Event::PointerButton {
+            pos: second,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(session, vec![event(true)]);
+        frame(session, vec![event(false)]).0
+    };
+    assert!(!click(&mut session));
+    assert_eq!(session.current(), Some(PhotoId(1)));
+    assert!(click(&mut session));
+    assert_eq!(session.current(), Some(PhotoId(1)));
+    session.leave_gallery_photo();
+    assert!(!frame(&mut session, vec![]).0);
+    assert_eq!(session.current(), Some(PhotoId(1)));
+}
+
+#[test]
+fn restart_offline_displays_a_versioned_snapshot_and_rejects_corrupt_pixels() {
+    use crate::preview_disk::DiskCache;
+    use crate::source_io::SourceAccess;
+
+    let temp = tempfile::tempdir().unwrap();
+    let card = temp.path().join("card");
+    let cache_dir = temp.path().join("cache");
+    std::fs::create_dir(&card).unwrap();
+    let data = crate::preview::tests::jpeg_fixture();
+    std::fs::write(card.join("seen.jpg"), &data).unwrap();
+    let folder = Folder::read(&card).unwrap();
+    let ctx = egui::Context::default();
+    let scanner = Workers::start(card.clone(), Some(folder.identity), ctx.clone()).unwrap();
+    let record = loop {
+        match scanner.scans.recv_timeout(Duration::from_secs(5)).unwrap() {
+            ScanEvent::Records(mut records) => break records.remove(0),
+            ScanEvent::Warning { error, .. } => panic!("{error}"),
+            ScanEvent::Finished => panic!("missing test JPEG"),
+        }
+    };
+    drop(scanner);
+    let key = Key {
+        file: record.files().next().unwrap().clone(),
+        representation: Representation::Fit([640, 384]),
+    };
+    let review = Review {
+        folder,
+        cursor: Some(record.review_key()),
+        viewed: Default::default(),
+        records: vec![record],
+        skipped: Default::default(),
+        choices: Default::default(),
+        accepted: Default::default(),
+        complete: true,
+    };
+    {
+        let cache = DiskCache::start(cache_dir.clone()).unwrap();
+        let preview =
+            crate::preview::decode_current(&data, key.representation, false, || true).unwrap();
+        cache.remember(
+            &card,
+            Some(&review.folder.session_key()),
+            &key,
+            &Arc::new(preview),
+        );
+    }
+    std::fs::rename(&card, temp.path().join("unplugged")).unwrap();
+    for corrupt in [false, true] {
+        if corrupt {
+            let entry = std::fs::read_dir(&cache_dir)
+                .unwrap()
+                .map(Result::unwrap)
+                .find(|entry| entry.path().extension().is_some_and(|ext| ext == "fit"))
+                .unwrap();
+            let mut bytes = std::fs::read(entry.path()).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            std::fs::write(entry.path(), bytes).unwrap();
+        }
+        let access = Arc::new(SourceAccess::default());
+        access.stop();
+        // A different location with the same session identity still resolves the preview.
+        let workers = Workers::start_bound(
+            temp.path().join("different-letter"),
+            Some(review.folder.identity),
+            ctx.clone(),
+            Some(DiskCache::start(cache_dir.clone()).unwrap()),
+            access,
+            false,
+        )
+        .unwrap();
+        let mut session = Session::restore(review.clone(), workers, false);
+        session.request_preview(&ctx, egui::vec2(1190.0, 720.0), false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.fit_pending {
+            session.poll_preview(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(session.snapshot, !corrupt);
+        assert_eq!(session.preview.is_some(), !corrupt);
+        assert_eq!(session.local_preview_count(&ctx), usize::from(!corrupt));
+        assert_eq!(session.viewed_count, 0);
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                session.show(ctx, true, false, None, None);
+            });
+        }
+        assert_eq!(session.viewed_count, usize::from(!corrupt));
+        if !corrupt {
+            let Some(crate::import::Command::ReviewProgress { viewed, .. }) =
+                session.progress_command(&ctx, true)
+            else {
+                panic!("expected a saved view")
+            };
+            assert_eq!(viewed, vec![key.file.review_key()]);
+        }
+    }
+}
+
+#[test]
+fn disconnect_during_prefetch_keeps_display_and_cached_neighbors_at_a_new_viewport() {
+    use crate::source_io::SourceAccess;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("card");
+    std::fs::create_dir(&path).unwrap();
+    let jpeg = crate::preview::tests::jpeg_fixture();
+    for name in ["a.jpg", "b.jpg", "c.jpg"] {
+        std::fs::write(path.join(name), &jpeg).unwrap();
+    }
+    let ctx = egui::Context::default();
+    let access = Arc::new(SourceAccess::default());
+    let workers =
+        Workers::start_bound(path.clone(), None, ctx.clone(), None, access.clone(), true).unwrap();
+    let mut session = Session::new(path.clone(), workers);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.scanning {
+        session.poll(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let a = session.preview_file_at(PhotoId(0)).unwrap().clone();
+    let b = session.preview_file_at(PhotoId(1)).unwrap().clone();
+    let c = session.preview_file_at(PhotoId(2)).unwrap().clone();
+    let fit = |file| Key {
+        file,
+        representation: Representation::Fit([640, 512]),
+    };
+    for (generation, key) in [(1, fit(a)), (2, fit(b.clone()))] {
+        session.workers.browser.request(generation, key);
+        let result = session
+            .workers
+            .browser
+            .results
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert!(result.pixels.is_ok());
+        if generation == 1 {
+            session.display_fit(&ctx, result.key, result.pixels);
+        }
+    }
+    crate::source_io::with_permit(false, || {
+        session.workers.browser.prefetch(None, vec![fit(c.clone())]);
+        while !session.workers.browser.prefetch_active() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        access.stop();
+        session.disconnect();
+    });
+    std::fs::rename(&path, temp.path().join("unplugged")).unwrap();
+    session.request_preview(&ctx, egui::vec2(1280.0, 720.0), false);
+    assert!(session.preview.is_some());
+    session.go_to(1);
+    session.request_preview(&ctx, egui::vec2(1280.0, 720.0), false);
+    assert!(session.preview.is_some());
+    session.go_to(2);
+    session.request_preview(&ctx, egui::vec2(1280.0, 720.0), false);
+    assert!(session.preview.is_none());
+    assert!(session.workers.browser.fit_for(&c).is_none());
+}
+
+#[test]
+fn startup_prefetches_more_than_ten_photos_without_navigation() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().to_owned();
+    let jpeg = crate::preview::tests::jpeg_fixture();
+    for number in 0..32 {
+        std::fs::write(path.join(format!("photo{number:02}.jpg")), &jpeg).unwrap();
+    }
+    let ctx = egui::Context::default();
+    chrome::install(&ctx);
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    let started = std::time::Instant::now();
+    loop {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1920.0, 1080.0),
+                )),
+                time: Some(started.elapsed().as_secs_f64()),
+                ..Default::default()
+            },
+            |ctx| {
+                session.poll(ctx);
+                session.show(ctx, true, false, None, None);
+            },
+        );
+        let mut fits = session
+            .prefetch
+            .iter()
+            .filter(|key| matches!(key.representation, Representation::Fit(_)));
+        if !session.scanning
+            && session.preview.is_some()
+            && matches!(session.current, Some(PhotoId(0)))
+            && fits.clone().count() == 31
+            && fits.all(|key| {
+                session
+                    .workers
+                    .browser
+                    .cached(key)
+                    .is_some_and(|p| p.is_ok())
+            })
+        {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn repeated_arrows_request_the_landing_photo_before_prefetching_neighbors() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let path = temp.path().to_owned();
+    let jpeg = crate::preview::tests::jpeg_fixture();
+    for number in 0..14 {
+        std::fs::write(path.join(format!("photo{number}.jpg")), &jpeg).unwrap();
+    }
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    loop {
+        match session
+            .workers
+            .scans
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            ScanEvent::Records(records) => session.records.extend(records),
+            ScanEvent::Finished => break,
+            ScanEvent::Warning { error, .. } => panic!("{error}"),
+        }
+    }
+    session.current = Some(PhotoId(0));
+    let frame = |session: &mut Session, time, pressed| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1080.0, 760.0),
+                )),
+                time: Some(time),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    physical_key: Some(egui::Key::ArrowRight),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                session.show(ctx, true, false, None, None);
+            },
+        );
+    };
+    frame(&mut session, 1.0, true);
+    assert_eq!(session.current, Some(PhotoId(1)));
+    assert!(session.fit_pending);
+    assert!(session.prefetch.is_empty());
+    frame(&mut session, 1.3, true);
+    assert_eq!(session.current, Some(PhotoId(2)));
+    assert!(session.requested_viewport.is_none());
+    frame(&mut session, 1.33, true);
+    assert_eq!(session.current, Some(PhotoId(3)));
+    assert!(session.requested_viewport.is_none());
+    frame(&mut session, 1.34, false);
+    assert_eq!(session.current, Some(PhotoId(3)));
+    assert!(session.fit_pending);
+    assert!(session.prefetch.is_empty());
+
+    let results = &session.workers.browser.results;
+    let result = loop {
+        let result = results.recv_timeout(Duration::from_secs(10)).unwrap();
+        if result.generation == session.generation {
+            break result;
+        }
+    };
+    assert_eq!(result.key.file, *session.preview_file().unwrap());
+    assert!(result.pixels.is_ok());
+    session.display_fit(&ctx, result.key, result.pixels);
+    frame(&mut session, 1.35, false);
+    for (key, index) in session.prefetch.iter().zip([4, 5, 2]) {
+        assert_eq!(&key.file, session.preview_file_at(PhotoId(index)).unwrap());
+        assert!(matches!(key.representation, Representation::Fit(_)));
+    }
+    let behind = session.prefetch[2].clone();
+    let ahead: Vec<_> = (4..14)
+        .map(|index| {
+            session
+                .prefetch
+                .iter()
+                .find(|key| {
+                    matches!(key.representation, Representation::Fit(_))
+                        && &key.file == session.preview_file_at(PhotoId(index)).unwrap()
+                })
+                .unwrap()
+                .clone()
+        })
+        .collect();
+    let browser = &session.workers.browser;
+    let started = std::time::Instant::now();
+    while browser.cached(&ahead[9]).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        ahead
+            .iter()
+            .all(|key| browser.cached(key).is_some_and(|pixels| pixels.is_ok()))
+    );
+    assert!(session.textures.get(&ahead[0]).is_none());
+    frame(&mut session, 1.36, false);
+    let warmed = session.textures.get(&ahead[0]).unwrap();
+    let warmed_histogram = warmed.histogram.clone().unwrap();
+    assert!(warmed_histogram.get().is_none());
+    let warmed = warmed.texture.id();
+    assert!(session.textures.get(&ahead[1]).is_none());
+    assert!(session.textures.get(&behind).is_none());
+    frame(&mut session, 1.37, false);
+    assert!(session.textures.get(&ahead[1]).is_some());
+    assert!(session.textures.get(&behind).is_none());
+    frame(&mut session, 1.38, false);
+    assert!(session.textures.get(&behind).is_some());
+    frame(&mut session, 1.39, true);
+    assert_eq!(session.current, Some(PhotoId(4)));
+    assert_eq!(session.preview.as_ref().unwrap().texture.id(), warmed);
+    let started = std::time::Instant::now();
+    while warmed_histogram.get().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // Retain the decoded previews while forcing a texture-cache miss on the key repeat.
+    session.textures = Cache::new(TEXTURE_CACHE_BYTES, 768);
+    frame(&mut session, 1.42, true);
+    assert_eq!(session.current, Some(PhotoId(5)));
+    assert!(session.arrow_repeat.is_some());
+    assert!(!session.fit_pending);
+    assert_eq!(
+        &session.prefetch[0].file,
+        session.preview_file_at(PhotoId(6)).unwrap()
+    );
+    assert_eq!(
+        session.preview.as_ref().unwrap().texture.id(),
+        session.textures.get(&ahead[1]).unwrap().texture.id()
+    );
+
+    frame(&mut session, 1.43, false);
+    assert!(
+        session
+            .prefetch
+            .iter()
+            .any(|key| matches!(key.representation, Representation::Fit(_)))
+    );
+    session.set_transfer_pressure(true);
+    assert!(session.prefetch.is_empty());
+    frame(&mut session, 1.44, false);
+    assert!(
+        session
+            .prefetch
+            .iter()
+            .all(|key| key.representation == Representation::Thumbnail)
+    );
+    assert!(session.preview.is_some());
+    session.set_transfer_pressure(false);
+    frame(&mut session, 1.45, false);
+    assert_eq!(
+        &session.prefetch[0].file,
+        session.preview_file_at(PhotoId(6)).unwrap()
+    );
+
+    session.go_to(4);
+    frame(&mut session, 1.46, false);
+    for (key, index) in session.prefetch[..3].iter().zip([3, 2, 5]) {
+        assert_eq!(&key.file, session.preview_file_at(PhotoId(index)).unwrap());
+        assert!(matches!(key.representation, Representation::Fit(_)));
+    }
+}
+
+#[test]
+fn metadata_sidebar_keeps_viewport_fixed_when_values_arrive() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    chrome::install(&ctx);
+    let path = temp.path().to_owned();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    session.records.push(Pairing::JpegOnly(SourceFile {
+        relative: "photo.jpg".into(),
+        kind: crate::catalog::Kind::Jpeg,
+        len: 100,
+        modified: std::time::SystemTime::UNIX_EPOCH,
+        identity: FileIdentity(1, 2),
+    }));
+    session.current = Some(PhotoId(0));
+    let viewport = |session: &mut Session| {
+        let mut viewport = Rect::NOTHING;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1080.0, 760.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                session.show_metadata(ctx, true);
+                egui::CentralPanel::default().show(ctx, |ui| viewport = ui.max_rect());
+            },
+        );
+        viewport
+    };
+    let loading = viewport(&mut session);
+    let texture = ctx.load_texture(
+        "metadata fixture",
+        egui::ColorImage::filled([1, 1], Color32::WHITE),
+        egui::TextureOptions::LINEAR,
+    );
+    session.preview = Some(DisplayedPreview {
+        texture,
+        original: [640, 320],
+        oriented: [320, 640],
+        histogram: None,
+        metadata: vec![
+            (
+                "Camera model",
+                "Fixture camera with a long name that wraps".into()
+            );
+            20
+        ],
+    });
+    assert!(loading.width() < 900.0);
+    assert_eq!(loading, viewport(&mut session));
+}
+
+#[test]
+fn consecutive_double_clicks_toggle_zoom_while_detail_is_loading() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let path = temp.path().to_owned();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    session.preview = Some(DisplayedPreview {
+        texture: ctx.load_texture(
+            "zoom fixture",
+            egui::ColorImage::filled([1, 1], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        ),
+        original: [1600, 1200],
+        oriented: [1600, 1200],
+        metadata: Vec::new(),
+        histogram: None,
+    });
+    let pos = egui::pos2(520.0, 420.0);
+    let frame = |session: &mut Session, time, events| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1080.0, 760.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                session.show(ctx, true, false, None, None);
+            },
+        );
+    };
+    frame(&mut session, 0.0, vec![egui::Event::PointerMoved(pos)]);
+    let click = |session: &mut Session, start| {
+        for (delay, pressed) in [(0.0, true), (0.01, false)] {
+            frame(
+                session,
+                start + delay,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+    };
+    click(&mut session, 0.1);
+    assert!(!session.viewer.is_native());
+    click(&mut session, 0.2);
+    assert!(session.viewer.is_native());
+    session.viewer.pending = true;
+    let generation = session.generation;
+    click(&mut session, 0.3);
+    assert!(session.viewer.is_native());
+    assert!(session.viewer.pending);
+    click(&mut session, 0.4);
+    assert!(!session.viewer.is_native());
+    assert!(!session.viewer.pending);
+    assert_eq!(session.generation, generation + 1);
+}
+
+#[test]
+fn filmstrip_sort_button_reverses_thumbnails_and_navigation() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().to_owned();
+    let ctx = egui::Context::default();
+    chrome::install(&ctx);
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    for index in 0..3 {
+        session.records.push(Pairing::JpegOnly(SourceFile {
+            relative: format!("photo{index}.jpg").into(),
+            kind: crate::catalog::Kind::Jpeg,
+            len: 0,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+            identity: FileIdentity(1, index),
+        }));
+    }
+    session.current = Some(PhotoId(1));
+
+    let frame = |session: &mut Session, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(720.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                session.show(ctx, true, false, None, None);
+            },
+        )
+        .shapes
+    };
+    let click = |session: &mut Session, pos| {
+        frame(session, vec![egui::Event::PointerMoved(pos)]);
+        let button_event = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(session, vec![button_event(true)]);
+        frame(session, vec![button_event(false)])
+    };
+    let sort_button = egui::pos2(23.0, 25.0);
+    let assert_arrow = |shapes: Vec<egui::epaint::ClippedShape>, points_up| {
+        let (wing, tip) = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Path(path)
+                    if path.points.len() == 3 && path.points[1].distance(sort_button) < 10.0 =>
+                {
+                    Some((path.points[0], path.points[1]))
+                }
+                _ => None,
+            })
+            .expect("sort arrowhead");
+        assert_eq!(tip.y < wing.y, points_up);
+    };
+    let assert_first = |session: &Session, index| {
+        assert_eq!(session.filmstrip_index(session.strip_rows.start), index);
+    };
+
+    assert_arrow(frame(&mut session, vec![]), true);
+    assert_first(&session, 0);
+    assert_arrow(click(&mut session, sort_button), false);
+    assert_first(&session, 2);
+    assert_eq!(session.current, Some(PhotoId(1)));
+    click(&mut session, egui::pos2(50.0, 85.0));
+    assert_eq!(session.current, Some(PhotoId(2)));
+    frame(
+        &mut session,
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: Some(egui::Key::ArrowRight),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(session.current, Some(PhotoId(1)));
+    assert_arrow(click(&mut session, sort_button), true);
+    assert_first(&session, 0);
+}
+
+#[test]
+fn viewport_arrows_reveal_on_the_side_and_follow_the_thumbnail_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().to_owned();
+    let ctx = egui::Context::default();
+    chrome::install(&ctx);
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    for index in 0..3 {
+        session.records.push(Pairing::RawOnly(SourceFile {
+            relative: format!("photo{index}.NEF").into(),
+            kind: crate::catalog::Kind::Raw,
+            len: 0,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+            identity: FileIdentity(1, index),
+        }));
+    }
+    session.current = Some(PhotoId(1));
+    session.preview = Some(DisplayedPreview {
+        texture: ctx.load_texture(
+            "portrait fixture",
+            egui::ColorImage::filled([1, 1], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        ),
+        original: [400, 800],
+        oriented: [400, 800],
+        metadata: Vec::new(),
+        histogram: None,
+    });
+    let frame = |session: &mut Session, events| -> Vec<egui::Pos2> {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1080.0, 760.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                session.show(ctx, true, false, None, None);
+            },
+        )
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Path(path) if path.stroke.width == 1.8 && path.points.len() == 3 => {
+                Some(path.points[1])
+            }
+            _ => None,
+        })
+        .collect()
+    };
+    let hover =
+        |session: &mut Session, position| frame(session, vec![egui::Event::PointerMoved(position)]);
+    let click = |session: &mut Session, pos| {
+        hover(session, pos);
+        for pressed in [true, false] {
+            frame(
+                session,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+    };
+
+    assert!(frame(&mut session, vec![]).is_empty());
+    assert!(hover(&mut session, egui::pos2(500.0, 380.0)).is_empty());
+    assert!(hover(&mut session, egui::pos2(822.0, 100.0)).is_empty());
+    let left = hover(&mut session, egui::pos2(250.0, 30.0));
+    assert_eq!(left.len(), 1);
+    assert!(left[0].x < 200.0);
+    click(&mut session, left[0]);
+    assert_eq!(session.current, Some(PhotoId(0)));
+    frame(&mut session, vec![]);
+    assert!(hover(&mut session, egui::pos2(160.0, 30.0)).is_empty());
+
+    let right = hover(&mut session, egui::pos2(825.0, 640.0));
+    assert_eq!(right.len(), 1);
+    assert!(right[0].x > 800.0);
+    click(&mut session, right[0]);
+    assert_eq!(session.current, Some(PhotoId(1)));
+
+    session.reverse_order = true;
+    frame(&mut session, vec![]);
+    click(&mut session, right[0]);
+    assert_eq!(session.current, Some(PhotoId(0)));
+    frame(&mut session, vec![]);
+    assert!(hover(&mut session, egui::pos2(825.0, 640.0)).is_empty());
+    assert_eq!(session.skipped_count(), 0);
+}
+
+#[test]
+fn undo_stays_next_to_skip_at_narrow_and_wide_window_sizes() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    chrome::install(&ctx);
+    let path = temp.path().to_owned();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+
+    for width in [520.0, 800.0, 1080.0] {
+        let mut frame = |events| {
+            let mut action = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 360.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| action = session.show(ctx, true, false, None, Some("last-job")),
+            );
+            (output, action)
+        };
+        frame(vec![]);
+        let (output, _) = frame(vec![]);
+        let label = |name| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == name => {
+                        Some(text.pos + text.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .expect("toolbar label")
+        };
+        let undo = label("Rückgängig");
+        let skip = label("Überspringen");
+        let keep = label("Behalten");
+        assert!(undo.x < skip.x && skip.x < keep.x && keep.x < width);
+        assert!((undo.y - skip.y).abs() < 1.0 && (skip.y - keep.y).abs() < 1.0);
+        frame(vec![egui::Event::PointerMoved(undo)]);
+        let click = |pressed| egui::Event::PointerButton {
+            pos: undo,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![click(true)]);
+        assert!(
+            matches!(frame(vec![click(false)]).1, Some(ReviewAction::Undo(id)) if id == "last-job"),
+            "Undo click at width {width}"
+        );
+    }
+}
+
+#[test]
+fn review_shortcuts_ignore_held_accept_and_let_a_skipped_photo_be_accepted() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let path = temp.path().to_owned();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    session.saved_session = Some("session".into());
+    session.scanning = false;
+    session.records.push(Pairing::RawOnly(SourceFile {
+        relative: "photo.NEF".into(),
+        kind: crate::catalog::Kind::Raw,
+        len: 0,
+        modified: std::time::SystemTime::UNIX_EPOCH,
+        identity: FileIdentity(1, 2),
+    }));
+    session.current = Some(PhotoId(0));
+    let mut press = |key: egui::Key, pressed: bool, enabled: bool| {
+        let mut accept = false;
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| match session.show(ctx, enabled, true, None, None) {
+                Some(ReviewAction::Keep) => accept = true,
+                Some(ReviewAction::Skip) => {
+                    session.decision = Some((1, PhotoId(0), Decision::Skip));
+                    assert!(!session.skipped.contains(&PhotoId(0)));
+                    session.finish_decision(1, true);
+                }
+                _ => {}
+            },
+        );
+        (accept, session.skipped.contains(&PhotoId(0)))
+    };
+    assert_eq!(press(egui::Key::Space, true, true), (false, true));
+    assert_eq!(press(egui::Key::Enter, true, true), (true, true));
+    assert_eq!(press(egui::Key::Enter, true, true), (false, true));
+    assert_eq!(press(egui::Key::Enter, false, true), (false, true));
+    assert_eq!(press(egui::Key::Enter, true, false), (false, true));
+}
+
+#[test]
+fn right_click_opens_the_file_actions_in_the_viewer_and_filmstrip() {
+    use crate::language::Language;
+
+    let temp = tempfile::tempdir().unwrap();
+    for (language, position, labels) in [
+        (
+            Language::German,
+            egui::pos2(500.0, 200.0),
+            ["kopieren", "Speichern unter…", "Speicherort öffnen"],
+        ),
+        (
+            Language::English,
+            egui::pos2(65.0, 85.0),
+            ["Copy", "Save as…", "Show file location"],
+        ),
+    ] {
+        let ctx = egui::Context::default();
+        language.apply(&ctx);
+        let path = temp.path().to_owned();
+        let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+        let mut session = Session::new(path, workers);
+        session.records.push(Pairing::JpegOnly(SourceFile {
+            relative: "photo.jpg".into(),
+            kind: crate::catalog::Kind::Jpeg,
+            len: 0,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+            identity: FileIdentity(1, 2),
+        }));
+        session.current = Some(PhotoId(0));
+        let frame = |session: &mut Session, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    session.show(ctx, true, false, None, None);
+                },
+            )
+        };
+        frame(&mut session, vec![egui::Event::PointerMoved(position)]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        for pressed in [true, false] {
+            frame(
+                &mut session,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let menu = frame(&mut session, vec![]);
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "no context menu at {position:?}"
+        );
+        for label in labels {
+            assert!(
+                menu.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == label)),
+                "missing {label}"
+            );
+        }
+    }
+}

@@ -1,0 +1,52 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+mod app;
+mod browse;
+mod cache;
+mod catalog;
+mod file_depth;
+mod import;
+mod language;
+mod memory;
+mod preview;
+mod preview_disk;
+mod source;
+mod source_io;
+mod theme;
+mod ui;
+mod viewer;
+mod workers;
+
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let icon = image::load_from_memory_with_format(
+        include_bytes!("../assets/imagesort.ico"),
+        image::ImageFormat::Ico,
+    )
+    .expect("The bundled ImageSort icon is valid")
+    .into_rgba8();
+    let icon = std::sync::Arc::new(egui::IconData {
+        width: icon.width(),
+        height: icon.height(),
+        rgba: icon.into_raw(),
+    });
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1080.0, 760.0])
+            .with_min_inner_size([520.0, 360.0])
+            .with_icon(icon.clone()),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ImageSort",
+        options,
+        Box::new(move |creation| Ok(Box::new(app::ImageSort::new(&creation.egui_ctx, &icon)))),
+    )
+}
+
+#[test]
+fn enables_a_native_wgpu_backend() {
+    assert!(!wgpu::Instance::enabled_backend_features().is_empty());
+}
