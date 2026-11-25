@@ -3,8 +3,8 @@ use std::io;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, Mode, OFlags, RenameFlags, ResolveFlags, fstatfs, major, minor, mkdirat, openat2,
-    renameat_with, statat, unlinkat,
+    AtFlags, Mode, OFlags, RenameFlags, ResolveFlags, fstatfs, fstatvfs, major, minor, mkdirat,
+    openat2, renameat_with, statat, unlinkat,
 };
 
 use super::component;
@@ -52,6 +52,11 @@ impl Destination {
 }
 
 impl Parent {
+    pub fn available_bytes(&self) -> io::Result<u64> {
+        let space = fstatvfs(&self.0)?;
+        Ok(space.f_bavail.saturating_mul(space.f_frsize))
+    }
+
     pub fn occupied(&self, name: &Path) -> io::Result<bool> {
         match statat(&self.0, component(name)?, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => Ok(true),
@@ -88,6 +93,17 @@ impl Parent {
             ));
         }
         unlinkat(&self.0, component(name)?, AtFlags::empty())?;
+        self.sync()
+    }
+
+    pub fn remove_incomplete(&self, name: &Path, file: File, owner: &Stamp) -> io::Result<()> {
+        let entry = self.read(name)?;
+        // The original handle prevents inode reuse even on filesystems without birth times.
+        if !owner.same_identity(&Stamp::read(&entry)?) {
+            return Err(io::Error::other("The incomplete stage was replaced"));
+        }
+        unlinkat(&self.0, component(name)?, AtFlags::empty())?;
+        drop(file);
         self.sync()
     }
 

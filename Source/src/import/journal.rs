@@ -19,8 +19,19 @@ pub struct Journal {
 
 impl Journal {
     pub fn open(directory: &Path) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let directory = prepare_private_directory(directory)?;
+        #[cfg(windows)]
         fs::create_dir_all(directory)?;
-        let lock = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        }
+        let lock = options
             .read(true)
             .write(true)
             .create(true)
@@ -31,7 +42,19 @@ impl Journal {
                 "Could not lock the import journal. Close other ImageSort instances. {error}"
             ))
         })?;
-        let db = Connection::open(directory.join("import.sqlite3")).map_err(sql)?;
+        let db_path = directory.join("import.sqlite3");
+        #[cfg(target_os = "linux")]
+        let db = {
+            use rusqlite::OpenFlags;
+            options.open(&db_path)?;
+            Connection::open_with_flags(
+                &db_path,
+                OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )
+        };
+        #[cfg(windows)]
+        let db = Connection::open(&db_path);
+        let db = db.map_err(sql)?;
         let mode: String = db
             .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
             .map_err(sql)?;
@@ -455,6 +478,99 @@ impl Journal {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn prepare_private_directory(directory: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use rustix::process::geteuid;
+
+    let parent = directory
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = directory.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Missing ImageSort state directory name",
+        )
+    })?;
+    fs::create_dir_all(parent)?;
+    // SQLite's no-follow mode rejects symlinks in parent directories as well.
+    let parent = fs::canonicalize(parent)?;
+    let owner = geteuid().as_raw();
+    let ancestors: Vec<_> = parent.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
+        let metadata = fs::symlink_metadata(ancestor)?;
+        let mode = metadata.mode();
+        if !metadata.is_dir()
+            || (metadata.uid() != owner && metadata.uid() != 0)
+            || (mode & 0o022 != 0 && mode & 0o1000 == 0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "ImageSort state path can be changed by other users: {}",
+                    ancestor.display()
+                ),
+            ));
+        }
+    }
+    let path = parent.join(name);
+    match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+
+    let directory = File::from(open(
+        &path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = directory.metadata()?;
+    if metadata.uid() != owner {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "ImageSort state directory must be owned by the current user",
+        ));
+    }
+    if metadata.mode() & 0o7777 != 0o700 {
+        directory.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+
+    // Tighten existing files as well, including sidecars left after an interrupted run.
+    for name in [
+        "import.lock",
+        "import.sqlite3",
+        "import.sqlite3-wal",
+        "import.sqlite3-shm",
+        "import.sqlite3-journal",
+    ] {
+        let file = match openat(
+            &directory,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(file) => File::from(file),
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.uid() != owner || metadata.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("ImageSort state file is not a private regular file: {name}"),
+            ));
+        }
+        if metadata.mode() & 0o7777 != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(path)
+}
+
 fn photo_review(db: &Connection, session: &str, photo: &str) -> io::Result<PhotoReview> {
     let record = db
         .query_row(
@@ -521,5 +637,10 @@ pub fn location() -> io::Result<PathBuf> {
 }
 
 fn sql(error: rusqlite::Error) -> io::Error {
-    io::Error::other(error)
+    let kind = if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        io::ErrorKind::StorageFull
+    } else {
+        io::ErrorKind::Other
+    };
+    io::Error::new(kind, error)
 }

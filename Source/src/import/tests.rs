@@ -621,6 +621,7 @@ fn disk_full_during_staging_preserves_acceptance_and_retries_from_zero() {
     let result = perform(&mut journal, &mut job, FullAfterShortWrite);
     assert!(matches!(result, Err(failure) if failure.disk_full()));
     assert!(!fixture.target.join("RAW/large.NEF").exists());
+    assert_eq!(fs::read_dir(fixture.target.join("RAW")).unwrap().count(), 0);
     drop(journal);
     let mut journal = fixture.open();
     let mut durable = journal.list().unwrap().remove(0);
@@ -629,6 +630,84 @@ fn disk_full_during_staging_preserves_acceptance_and_retries_from_zero() {
         fs::read(fixture.target.join("RAW/large.NEF")).unwrap(),
         content
     );
+}
+
+#[test]
+fn capacity_check_counts_both_members_before_staging_either() {
+    struct SmallDestination;
+
+    impl Hooks for SmallDestination {
+        fn checkpoint(&mut self, point: Point) -> io::Result<()> {
+            assert_ne!(point, Point::TemporaryCreated);
+            Ok(())
+        }
+
+        fn available_bytes(&mut self, _: &super::destination::Parent) -> io::Result<u64> {
+            Ok(16 * 1024 * 1024 + 8)
+        }
+    }
+
+    let fixture = Fixture::new();
+    let mut journal = fixture.open();
+    let mut job = journal.accept(&fixture.pair()).unwrap();
+    let result = perform(&mut journal, &mut job, SmallDestination);
+    assert!(matches!(result, Err(failure)
+        if failure.error.kind() == io::ErrorKind::FileTooLarge && !failure.disk_full()));
+    assert_eq!(
+        fs::read_dir(fixture.target.join("JPEG")).unwrap().count(),
+        0
+    );
+    assert_eq!(fs::read_dir(fixture.target.join("RAW")).unwrap().count(), 0);
+    let mut job = journal.list().unwrap().remove(0);
+    successful(&mut journal, &mut job);
+    assert_eq!(
+        fs::read(fixture.target.join("JPEG/CaP.JPG")).unwrap(),
+        b"JPEG bytes"
+    );
+    assert_eq!(
+        fs::read(fixture.target.join("RAW/cap.NEF")).unwrap(),
+        b"RAW bytes"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn private_journal_preserves_existing_jobs_and_tightens_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let mut journal = fixture.open();
+    let job = journal.accept(&fixture.pair()).unwrap();
+    let db_path = fixture.db.join("import.sqlite3");
+    let lock_path = fixture.db.join("import.lock");
+    assert_eq!(
+        fs::metadata(&fixture.db).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&db_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    drop(journal);
+    fs::set_permissions(&fixture.db, fs::Permissions::from_mode(0o755)).unwrap();
+    for path in [&db_path, &lock_path] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    let alias = fixture._temp.path().join("state-alias");
+    std::os::unix::fs::symlink(fixture._temp.path(), &alias).unwrap();
+    let journal = Journal::open(&alias.join("journal")).unwrap();
+    assert_eq!(journal.list().unwrap()[0].id, job.id);
+    assert_eq!(
+        fs::metadata(&fixture.db).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    for path in [&db_path, &lock_path] {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
 
 #[test]

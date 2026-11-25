@@ -2,12 +2,13 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use super::destination::{Destination, Parent, temporary_name};
+use super::destination::{Destination, Parent, check_capacity, temporary_name};
 use super::model::{Job, Member, Stage, Stamp, State};
 use crate::source::{Root, validate};
 use crate::source_io::{SourceAccess, with_permit};
 
 const CHUNK: usize = 512 * 1024;
+const SPACE_RECHECK_BYTES: u64 = 64 * 1024 * 1024;
 pub const UNDO_FOLDER: &str = "ImageSort-Undo";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,10 @@ pub enum Point {
 
 pub trait Hooks {
     fn checkpoint(&mut self, point: Point) -> io::Result<()>;
+
+    fn available_bytes(&mut self, parent: &Parent) -> io::Result<u64> {
+        parent.available_bytes()
+    }
 
     fn write(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)
@@ -292,6 +297,17 @@ fn stage_members(
     // Staged and published members can finish without the original card.
     let mut lease = None;
     let mut root = None;
+    let mut remaining = job
+        .members
+        .iter()
+        .filter(|member| !member.published && stage(member).digest.is_none())
+        .try_fold(0u64, |sum, member| sum.checked_add(member.source.len))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Import exceeds the destination size limit",
+            )
+        })?;
     for index in 0..job.members.len() {
         let member = &job.members[index];
         if member.published || stage(member).digest.is_some() {
@@ -306,6 +322,7 @@ fn stage_members(
                 })?,
             );
         }
+        let len = member.source.len;
         stage_member(
             root.as_ref().expect("source checked"),
             job,
@@ -315,7 +332,9 @@ fn stage_members(
             |bytes| progress(index, bytes),
             hooks,
             access,
+            remaining,
         )?;
+        remaining -= len;
     }
 
     drop(root);
@@ -365,6 +384,7 @@ fn stage_member(
     mut progress: impl FnMut(u64),
     hooks: &mut impl Hooks,
     access: &SourceAccess,
+    remaining: u64,
 ) -> Result<(), Failure> {
     let source = job.members[index].source.clone();
     let mut input = source_read(access, || {
@@ -374,41 +394,66 @@ fn stage_member(
     })
     .map_err(source_error)?;
     let destination = Destination::open(&job.destination)?;
-    let stage = stage(&job.members[index]);
-    let parent = destination.parent(parent_of(stage), false)?;
-    check_parent(parent.identity()?, stage)?;
-    let mut output = parent.create(Path::new(&stage.temporary))?;
+    let plan = stage(&job.members[index]);
+    let parent = destination.parent(parent_of(plan), false)?;
+    check_parent(parent.identity()?, plan)?;
+    check_capacity(hooks.available_bytes(&parent)?, remaining)?;
+    let temporary = plan.temporary.clone();
+    let mut output = parent.create(Path::new(&temporary))?;
     hooks.checkpoint(Point::TemporaryCreated)?;
-    stage_mut(job, index).owner = Some(Stamp::read(&output)?);
-    save(job)?;
-
-    let mut digest = blake3::Hasher::new();
-    let mut bytes = 0;
-    loop {
-        let count = source_read(access, || input.read(buffer)).map_err(source_error)?;
-        if count == 0 {
-            break;
+    let owner = Stamp::read(&output)?;
+    stage_mut(job, index).owner = Some(owner.clone());
+    let result = (|| -> Result<(), Failure> {
+        save(job)?;
+        let mut digest = blake3::Hasher::new();
+        let mut bytes = 0;
+        let mut next_check = SPACE_RECHECK_BYTES;
+        loop {
+            let count = source_read(access, || input.read(buffer)).map_err(source_error)?;
+            if count == 0 {
+                break;
+            }
+            if bytes >= next_check {
+                check_capacity(hooks.available_bytes(&parent)?, remaining - bytes)?;
+                next_check = bytes.saturating_add(SPACE_RECHECK_BYTES);
+            }
+            bytes += count as u64;
+            if bytes > source.len {
+                return Err(io::Error::other("Source grew during copying").into());
+            }
+            hooks.write(&mut output, &buffer[..count])?;
+            digest.update(&buffer[..count]);
+            progress(bytes);
+            hooks.checkpoint(Point::ChunkWritten)?;
         }
-        bytes += count as u64;
-        if bytes > source.len {
-            return Err(io::Error::other("Source grew during copying").into());
+        source_read(access, || validate(&input, &source)).map_err(source_error)?;
+        drop(input);
+        if bytes != source.len {
+            return Err(io::Error::other("Source size changed while copying").into());
         }
-        hooks.write(&mut output, &buffer[..count])?;
-        digest.update(&buffer[..count]);
-        progress(bytes);
-        hooks.checkpoint(Point::ChunkWritten)?;
+        output.sync_all()?;
+        parent.sync()?;
+        hooks.checkpoint(Point::FileSynced)?;
+        stage_mut(job, index).digest = Some(*digest.finalize().as_bytes());
+        save(job)?;
+        hooks.checkpoint(Point::StageRecorded)?;
+        Ok(())
+    })();
+    if let Err(mut failure) = result {
+        if (failure.disk_full() || failure.error.kind() == io::ErrorKind::FileTooLarge)
+            && stage(&job.members[index]).digest.is_none()
+            && let Err(error) = parent.remove_incomplete(Path::new(&temporary), output, &owner)
+        {
+            failure.error = io::Error::new(
+                failure.error.kind(),
+                format!(
+                    "{}. Could not reclaim the incomplete stage: {error}",
+                    failure.error
+                ),
+            );
+        }
+        return Err(failure);
     }
-    source_read(access, || validate(&input, &source)).map_err(source_error)?;
-    drop(input);
-    if bytes != source.len {
-        return Err(io::Error::other("Source size changed while copying").into());
-    }
-    output.sync_all()?;
-    parent.sync()?;
-    hooks.checkpoint(Point::FileSynced)?;
-    stage_mut(job, index).digest = Some(*digest.finalize().as_bytes());
-    save(job)?;
-    hooks.checkpoint(Point::StageRecorded)?;
     Ok(())
 }
 

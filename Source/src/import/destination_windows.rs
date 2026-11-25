@@ -11,8 +11,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     BusType1394 as BUS_TYPE_FIREWIRE, BusTypeMmc as BUS_TYPE_MMC, BusTypeSd as BUS_TYPE_SD,
     BusTypeUsb as BUS_TYPE_USB, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
-    GetDriveTypeW, GetVolumeInformationByHandleW, GetVolumePathNameW, MOVEFILE_WRITE_THROUGH,
-    MoveFileExW, SetFileInformationByHandle,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationByHandleW, GetVolumePathNameW,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::{
     IO::DeviceIoControl,
@@ -102,6 +102,24 @@ impl Destination {
 }
 
 impl Parent {
+    pub fn available_bytes(&self) -> io::Result<u64> {
+        let path = wide(&self.path);
+        let mut bytes = 0;
+        // The validated directory handles remain open during this volume query.
+        let success = unsafe {
+            GetDiskFreeSpaceExW(
+                path.as_ptr(),
+                &mut bytes,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if success == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(bytes)
+    }
+
     fn join(&self, name: &Path) -> io::Result<PathBuf> {
         Ok(self.path.join(component(name)?))
     }
@@ -166,6 +184,11 @@ impl Parent {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    pub fn remove_incomplete(&self, name: &Path, file: File, owner: &Stamp) -> io::Result<()> {
+        drop(file);
+        self.remove_owned(name, owner)
     }
 
     pub fn publish(&self, temporary: &Path, output: &Path) -> io::Result<()> {

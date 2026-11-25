@@ -19,6 +19,21 @@ mod platform;
 pub use platform::is_ntfs;
 pub use platform::{Destination, Parent, is_fixed, is_local};
 
+const SPACE_HEADROOM: u64 = 16 * 1024 * 1024;
+
+pub(super) fn check_capacity(available: u64, required: u64) -> io::Result<()> {
+    if available
+        .checked_sub(SPACE_HEADROOM)
+        .is_some_and(|usable| usable >= required)
+    {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        "The destination has insufficient space for the remaining bytes and 16 MiB of free space",
+    ))
+}
+
 impl Destination {
     pub(crate) fn published_file(&self, member: &Member) -> io::Result<SourceFile> {
         let stage = member
@@ -59,6 +74,7 @@ pub fn save_copy(
     source: Option<&Folder>,
     path: &Path,
     language: Language,
+    required: u64,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
@@ -102,18 +118,26 @@ pub fn save_copy(
             ),
         ));
     }
+    check_capacity(parent.available_bytes()?, required)?;
     let temporary = temporary_name()?;
     let temporary = Path::new(&temporary);
     let mut output = parent.create(temporary)?;
     let owner = Stamp::read(&output)?;
-    let written = write(&mut output).and_then(|()| output.sync_all());
+    if let Err(error) = write(&mut output).and_then(|()| output.sync_all()) {
+        if let Err(cleanup) = parent.remove_incomplete(temporary, output, &owner) {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("{error}. Could not reclaim the incomplete export: {cleanup}"),
+            ));
+        }
+        return Err(error);
+    }
     drop(output);
 
-    let result = written.and_then(|()| parent.publish(temporary, name));
-    if result.is_err() {
+    if let Err(error) = parent.publish(temporary, name) {
         let _ = parent.remove_owned(temporary, &owner);
+        return Err(error);
     }
-    result?;
     parent.sync()
 }
 

@@ -1273,12 +1273,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
 name = "glow"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2930,15 +2924,12 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 [[package]]
 name = "rawler"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51cb9d46a5b34946878eb236d1180adec0806eee260738ce299517b083a232e8"
 dependencies = [
  "backtrace",
  "bitstream-io",
  "byteorder",
  "chrono",
  "enumn",
- "glob",
  "hex",
  "image",
  "itertools",
@@ -2952,13 +2943,14 @@ dependencies = [
  "num",
  "num_enum",
  "rayon",
- "rustc_version",
  "serde",
  "thiserror 2.0.21",
  "toml",
  "uuid",
  "weezl",
  "zerocopy",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

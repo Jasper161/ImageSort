@@ -155,9 +155,14 @@ fn save_image(
         }
         _ => {}
     }
-    save_copy(file.root(), source, &path, language, |output| {
-        file.write_to(output)
-    })
+    save_copy(
+        file.root(),
+        source,
+        &path,
+        language,
+        file.file.len,
+        |output| file.write_to(output),
+    )
     .map_err(|error| {
         format!(
             "{} {error}",
@@ -312,6 +317,7 @@ mod tests {
             Some(&folder),
             &interrupted,
             language,
+            b"partial".len() as u64,
             |output| {
                 output.write_all(b"partial")?;
                 Err(io::Error::other("simulated source removal"))

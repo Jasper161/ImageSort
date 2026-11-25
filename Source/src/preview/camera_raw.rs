@@ -274,6 +274,15 @@ pub(crate) mod tests {
     use crate::preview::DetailRequest;
 
     pub(crate) fn dng_fixture(embedded_preview: bool) -> Vec<u8> {
+        dng_with_preview(embedded_preview.then_some(EmbeddedPreview::Uncompressed))
+    }
+
+    enum EmbeddedPreview<'a> {
+        Uncompressed,
+        Jpeg(&'a [u8]),
+    }
+
+    fn dng_with_preview(embedded_preview: Option<EmbeddedPreview<'_>>) -> Vec<u8> {
         let mut output = Cursor::new(Vec::new());
         let mut tiff = TiffWriter::new(&mut output).unwrap();
         let width = 32_u32;
@@ -296,25 +305,81 @@ pub(crate) mod tests {
         ifd.add_tag(Tag::StripOffsets, offset);
         ifd.add_tag(Tag::RowsPerStrip, height);
         ifd.add_tag(Tag::StripByteCounts, width * height * 2);
-        if embedded_preview {
+        if let Some(embedded_preview) = embedded_preview {
             let width = 8_u32;
             let height = 6_u32;
-            let offset = tiff.write_data_u16_le(&[16_384; 48]).unwrap();
+            let (offset, bytes, precision, compression, photometric, components) =
+                match embedded_preview {
+                    EmbeddedPreview::Uncompressed => (
+                        tiff.write_data_u16_le(&[16_384; 48]).unwrap(),
+                        width * height * 2,
+                        16_u16,
+                        1_u16,
+                        1_u16,
+                        1_u16,
+                    ),
+                    EmbeddedPreview::Jpeg(jpeg) => (
+                        tiff.write_data(jpeg).unwrap(),
+                        jpeg.len() as u32,
+                        8_u16,
+                        7_u16,
+                        6_u16,
+                        3_u16,
+                    ),
+                };
             let mut preview = tiff.new_directory();
             preview.add_tag(Tag::NewSubFileType, 1_u32);
             preview.add_tag(Tag::ImageWidth, width);
             preview.add_tag(Tag::ImageLength, height);
-            preview.add_tag(Tag::BitsPerSample, 16_u16);
-            preview.add_tag(Tag::Compression, 1_u16);
-            preview.add_tag(Tag::PhotometricInt, 1_u16);
-            preview.add_tag(Tag::SamplesPerPixel, 1_u16);
+            preview.add_tag(Tag::BitsPerSample, precision);
+            preview.add_tag(Tag::Compression, compression);
+            preview.add_tag(Tag::PhotometricInt, photometric);
+            preview.add_tag(Tag::SamplesPerPixel, components);
             preview.add_tag(Tag::StripOffsets, offset);
             preview.add_tag(Tag::RowsPerStrip, height);
-            preview.add_tag(Tag::StripByteCounts, width * height * 2);
+            preview.add_tag(Tag::StripByteCounts, bytes);
             ifd.add_tag(Tag::SubIFDs, preview.build(&mut tiff).unwrap());
         }
         tiff.build(ifd).unwrap();
         output.into_inner()
+    }
+
+    #[test]
+    fn embedded_baseline_and_progressive_jpegs_keep_their_pixels_and_orientation() {
+        let rgb: Vec<_> = (0..48)
+            .flat_map(|pixel| [5 * pixel, 64, 239 - 3 * pixel])
+            .collect();
+        for progressive in [false, true] {
+            let mut compressor = turbojpeg::Compressor::new().unwrap();
+            compressor.set_progressive(progressive).unwrap();
+            let jpeg = compressor
+                .compress_to_vec(turbojpeg::Image {
+                    pixels: &rgb,
+                    width: 8,
+                    pitch: 24,
+                    height: 6,
+                    format: turbojpeg::PixelFormat::RGB,
+                })
+                .unwrap();
+            let expected = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+                .unwrap()
+                .into_rgba8();
+            let expected = image::imageops::rotate90(&expected);
+            let bytes = Arc::new(dng_with_preview(Some(EmbeddedPreview::Jpeg(&jpeg))));
+            let fit = decode_raw(
+                bytes,
+                Path::new("embedded.dng"),
+                Representation::Fit([64, 64]),
+                || true,
+            )
+            .unwrap();
+            assert_eq!(fit.original, [8, 6]);
+            assert_eq!(fit.oriented, [6, 8]);
+            assert_eq!(
+                fit.image.pixels.as_slice(),
+                bytemuck::cast_slice::<_, eframe::egui::Color32>(expected.as_raw())
+            );
+        }
     }
 
     #[test]
