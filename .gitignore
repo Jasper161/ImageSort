@@ -1,6 +1,7 @@
 # Cargo build outputs
 /target/
 /Source/target/
+*.exe
 
 # Local IDE and desktop files
 /.idea/

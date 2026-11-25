@@ -19,6 +19,7 @@ use crate::source_io::SourceAccess;
 use crate::ui::{self as chrome, ButtonKind};
 use crate::workers::Workers;
 
+mod folder_drop;
 mod gallery;
 mod photo_actions;
 mod session;
@@ -151,6 +152,7 @@ pub struct ImageSort {
     undo_confirm: Option<String>,
     logo: egui::TextureHandle,
     picker: Option<(FolderKind, Receiver<Option<PathBuf>>)>,
+    folder_drop: folder_drop::FolderDrop,
     photo_task: Option<PhotoTask>,
     validating: bool,
     session: Option<Session>,
@@ -197,6 +199,7 @@ impl ImageSort {
             undo_confirm: None,
             logo,
             picker: None,
+            folder_drop: folder_drop::FolderDrop::default(),
             photo_task: None,
             validating: false,
             session: None,
@@ -811,6 +814,7 @@ impl ImageSort {
                 let gap = if compact { 8.0 } else { 12.0 };
                 let (row, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 50.0), Sense::hover());
+                let button_top = row.bottom() - chrome::CONTROL_HEIGHT;
                 let fullscreen_width = 36.0;
                 let settings_width = if compact { 36.0 } else { 110.0 };
                 let brand = Rect::from_min_size(row.min, Vec2::splat(row.height()));
@@ -859,7 +863,7 @@ impl ImageSort {
                     self.pick_folder(FolderKind::Destination, ctx, frame);
                 }
                 let rescan_rect = Rect::from_min_size(
-                    destination_rect.right_bottom() + egui::vec2(gap, -chrome::CONTROL_HEIGHT),
+                    egui::pos2(destination_rect.right() + gap, button_top),
                     egui::vec2(rescan_width, chrome::CONTROL_HEIGHT),
                 );
                 chrome::slot(ui, "rescan", rescan_rect, |ui| {
@@ -901,14 +905,11 @@ impl ImageSort {
                     }
                 });
                 let fullscreen_rect = Rect::from_min_size(
-                    egui::pos2(row.right() - fullscreen_width, row.top()),
-                    egui::vec2(fullscreen_width, row.height()),
+                    egui::pos2(row.right() - fullscreen_width, button_top),
+                    egui::vec2(fullscreen_width, chrome::CONTROL_HEIGHT),
                 );
                 let settings_rect = Rect::from_min_size(
-                    egui::pos2(
-                        fullscreen_rect.left() - gap - settings_width,
-                        rescan_rect.top(),
-                    ),
+                    egui::pos2(fullscreen_rect.left() - gap - settings_width, button_top),
                     egui::vec2(settings_width, chrome::CONTROL_HEIGHT),
                 );
                 let enabled = !picking && self.picker.is_none();
@@ -918,12 +919,7 @@ impl ImageSort {
                     self.settings_dialog = Some(settings::Dialog::new(self.settings));
                 }
                 let toggle_fullscreen = chrome::slot(ui, "fullscreen", fullscreen_rect, |ui| {
-                    chrome::fullscreen_button(
-                        ui,
-                        !picking && self.picker.is_none(),
-                        fullscreen,
-                        fullscreen_width,
-                    )
+                    chrome::fullscreen_button(ui, enabled, fullscreen, fullscreen_width)
                 });
                 if self.validating {
                     ui.horizontal(|ui| {
@@ -1194,11 +1190,28 @@ impl eframe::App for ImageSort {
             return;
         }
         self.poll_picker(ctx);
-        let picking = self.picker.is_some()
+        let mut picking = self.picker.is_some()
             || self.validating
             || self.photo_task.as_ref().is_some_and(|task| task.modal)
             || self.settings_dialog.is_some()
             || self.undo_confirm.is_some();
+        if !picking {
+            let (hovering, selection) = self.folder_drop.update(
+                ctx,
+                frame,
+                [self.session.is_some(), self.destination.is_some()],
+                self.importer.is_some(),
+            );
+            picking = hovering || selection.is_some();
+            if let Some((kind, path)) = selection {
+                let kind = if kind == FolderKind::Source && self.importer.is_some() {
+                    FolderKind::NewSource
+                } else {
+                    kind
+                };
+                self.choose_folder(kind, path, ctx);
+            }
+        }
         let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
         let toggle_fullscreen = self.show_folders(ctx, frame, picking, fullscreen);
         let controls =

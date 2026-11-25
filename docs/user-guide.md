@@ -2,6 +2,8 @@
 
 Choose a **Source** and a separate **Destination** in ImageSort. **Keep** queues the selected originals for import. **Skip** advances the review, and you can go back and keep a skipped photo later.
 
+On Windows and X11, you can drag a folder into the window and drop it on **Source** on the left or **Destination** on the right. When only one folder is set, ImageSort highlights the empty side. Dropping onto an occupied side replaces the selected folder.
+
 ## Viewer
 
 ImageSort starts maximized with standard window controls.
