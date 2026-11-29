@@ -57,6 +57,18 @@ pub enum Command {
         token: u64,
         files: Vec<SourceFile>,
     },
+    SaveReview(Arc<ReviewWrite>, Sender<Result<(), String>>),
+    Decide {
+        token: u64,
+        session: String,
+        photo: String,
+        decision: Decision,
+    },
+    Retry(String),
+    Undo(String),
+}
+
+pub enum ReviewWrite {
     Catalog {
         session: String,
         records: Vec<Pairing>,
@@ -68,14 +80,6 @@ pub enum Command {
         cursor: Option<String>,
         viewed: Vec<String>,
     },
-    Decide {
-        token: u64,
-        session: String,
-        photo: String,
-        decision: Decision,
-    },
-    Retry(String),
-    Undo(String),
 }
 
 pub enum Event {
@@ -350,33 +354,24 @@ impl Coordinator {
                     self.emit(Event::Folder(kind, Err(error.to_string())));
                 }
             }
-            Command::Catalog {
-                session,
-                records,
-                complete,
-                seen,
-            } => {
-                if let Err(error) =
-                    self.journal
-                        .catalog(&session, &records, complete, seen.as_ref())
-                {
-                    self.emit(Event::Error(format!(
-                        "Could not save the session catalog. {error}"
-                    )));
-                }
-            }
-            Command::ReviewProgress {
-                session,
-                cursor,
-                viewed,
-            } => {
-                if let Err(error) = self.journal.progress(&session, cursor.as_deref(), &viewed) {
-                    let message = self.language.text(
-                        "Could not save review progress.",
-                        "Sichtungsfortschritt konnte nicht gespeichert werden.",
-                    );
-                    self.emit(Event::Error(format!("{message} {error}")));
-                }
+            Command::SaveReview(write, ack) => {
+                let result = match write.as_ref() {
+                    ReviewWrite::Catalog {
+                        session,
+                        records,
+                        complete,
+                        seen,
+                    } => self
+                        .journal
+                        .catalog(session, records, *complete, seen.as_ref()),
+                    ReviewWrite::ReviewProgress {
+                        session,
+                        cursor,
+                        viewed,
+                    } => self.journal.progress(session, cursor.as_deref(), viewed),
+                };
+                let _ = ack.try_send(result.map_err(|error| error.to_string()));
+                self.ctx.request_repaint();
             }
             Command::Decide {
                 token,

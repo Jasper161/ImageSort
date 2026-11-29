@@ -41,10 +41,12 @@ impl<R: Read + Seek> ReadBox<&mut R> for StsdBox {
 
     let mut current = reader.stream_position()?;
 
+    let mut remaining_boxes = BoxHeader::MAX_CHILDREN;
     while current < header.end_offset() {
       // get box?
 
-      let header = BoxHeader::parse(&mut reader)?;
+      let header = BoxHeader::parse(&mut reader, header.end_offset(), &mut remaining_boxes)?;
+      let bounds = header.clone();
 
       match header.typ {
         CrawBox::TYP => {
@@ -63,7 +65,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for StsdBox {
         }
       }
 
-      current = reader.stream_position()?;
+      current = bounds.finish(&mut reader)?;
     }
 
     reader.seek(SeekFrom::Start(header.end_offset()))?;

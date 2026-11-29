@@ -132,13 +132,39 @@ pub fn save_copy(
         }
         return Err(error);
     }
-    drop(output);
+    let written = Stamp::read(&output)?;
+    #[cfg(windows)]
+    let _identity_handle = {
+        let pin = parent.pin_identity(temporary)?;
+        if !written.same_identity(&Stamp::read(&pin)?) {
+            return Err(io::Error::other(
+                "The staged export changed before publication",
+            ));
+        }
+        drop(output);
+        pin
+    };
+
+    let staged = parent.read(temporary)?;
+    if !written.same_identity(&Stamp::read(&staged)?) || staged.metadata()?.len() != required {
+        return Err(io::Error::other(
+            "The staged export changed before publication",
+        ));
+    }
 
     if let Err(error) = parent.publish(temporary, name) {
         let _ = parent.remove_owned(temporary, &owner);
         return Err(error);
     }
-    parent.sync()
+    parent.sync()?;
+    let published = parent.read(name)?;
+    if !written.same_identity(&Stamp::read(&published)?) || published.metadata()?.len() != required
+    {
+        return Err(io::Error::other(
+            "The published export does not match the staged file",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn temporary_name() -> io::Result<String> {

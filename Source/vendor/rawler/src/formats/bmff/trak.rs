@@ -31,10 +31,12 @@ impl<R: Read + Seek> ReadBox<&mut R> for TrakBox {
 
     let mut current = reader.stream_position()?;
 
+    let mut remaining_boxes = BoxHeader::MAX_CHILDREN;
     while current < header.end_offset() {
       // get box?
 
-      let header = BoxHeader::parse(&mut reader)?;
+      let header = BoxHeader::parse(&mut reader, header.end_offset(), &mut remaining_boxes)?;
+      let bounds = header.clone();
 
       //let ftyp = Some(FtypBox::read_box(&mut file, header)?);
 
@@ -53,7 +55,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for TrakBox {
         }
       }
 
-      current = reader.stream_position()?;
+      current = bounds.finish(&mut reader)?;
     }
 
     reader.seek(SeekFrom::Start(header.end_offset()))?;

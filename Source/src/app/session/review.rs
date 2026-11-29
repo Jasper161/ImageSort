@@ -59,6 +59,7 @@ impl Session {
             can_undo: controls_enabled && undo_job.is_some() && !saving,
             can_skip: controls_enabled
                 && self.saved_session.is_some()
+                && !self.catalog_pending()
                 && self.current.is_some()
                 && !self.checking_photo_mode()
                 && !reviewed
@@ -66,6 +67,7 @@ impl Session {
             can_accept: !self.gallery
                 && controls_enabled
                 && can_accept
+                && !self.catalog_pending()
                 && !self.checking_photo_mode()
                 && !reviewed
                 && !saving

@@ -296,6 +296,7 @@ struct Writer<'a> {
     directory: &'a Path,
     entries: HashMap<String, Entry>,
     bytes: u64,
+    changes: Vec<(String, Option<SystemTime>)>,
     _lock: File,
 }
 
@@ -315,9 +316,20 @@ fn write_queue(directory: &Path, receiver: Receiver<Save>, index: &Index) {
     let Ok(mut writer) = writer else {
         return;
     };
+    writer.changes.clear();
     for save in receiver {
         let _ = writer.save(save);
-        publish(Some(&writer));
+        if !writer.changes.is_empty() {
+            let mut entries = index.entries.lock().unwrap();
+            let entries = entries.as_mut().expect("published cache index");
+            for (name, modified) in writer.changes.drain(..) {
+                if let Some(modified) = modified {
+                    entries.insert(name, modified);
+                } else {
+                    entries.remove(&name);
+                }
+            }
+        }
     }
 }
 
@@ -363,6 +375,7 @@ impl<'a> Writer<'a> {
             directory,
             entries,
             bytes,
+            changes: Vec::new(),
             _lock: lock,
         };
         writer.prune(0, 0)?;
@@ -385,6 +398,7 @@ impl<'a> Writer<'a> {
                 Err(error) => return Err(error),
             }
             self.bytes -= self.entries.remove(&name).unwrap().bytes;
+            self.changes.push((name, None));
         }
         Ok(())
     }
@@ -398,11 +412,13 @@ impl<'a> Writer<'a> {
                 Ok(file) => {
                     if file.set_modified(modified).is_ok() {
                         entry.modified = modified;
+                        self.changes.push((name, Some(modified)));
                     }
                     return Ok(());
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     self.bytes -= self.entries.remove(&name).unwrap().bytes;
+                    self.changes.push((name.clone(), None));
                 }
                 Err(error) => return Err(error),
             }
@@ -453,6 +469,7 @@ impl<'a> Writer<'a> {
         }
         written?;
         self.bytes += bytes;
+        self.changes.push((name.clone(), Some(modified)));
         self.entries.insert(name, Entry { bytes, modified });
         Ok(())
     }

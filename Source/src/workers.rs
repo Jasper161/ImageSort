@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -293,7 +293,7 @@ impl Scanner {
         let mut children = Vec::new();
         let mut files = Vec::new();
         let mut entries = entries;
-        let mut complete = true;
+        let mut unreadable_stems = std::collections::HashSet::new();
         loop {
             let entry = match self.read(|| entries.next().transpose()) {
                 Ok(Some(entry)) => entry,
@@ -303,13 +303,12 @@ impl Scanner {
                     return;
                 }
             };
-            complete &= self.inspect(
-                &directory,
-                relative,
-                entry.file_name(),
-                &mut children,
-                &mut files,
-            );
+            let name = entry.file_name();
+            if !self.inspect(&directory, relative, &name, &mut children, &mut files)
+                && let Some(stem) = Path::new(&name).file_stem()
+            {
+                unreadable_stems.insert(stem.to_ascii_lowercase());
+            }
         }
 
         children.sort_by(|left, right| natural_name(left, right));
@@ -322,9 +321,14 @@ impl Scanner {
                 .rev()
                 .map(|name| ScanTask::Directory(relative.join(name))),
         );
-        if complete {
-            pending.push(ScanTask::Publish(files));
+        if !unreadable_stems.is_empty() {
+            files.retain(|file| {
+                Path::new(file.name())
+                    .file_stem()
+                    .is_none_or(|stem| !unreadable_stems.contains(&stem.to_ascii_lowercase()))
+            });
         }
+        pending.push(ScanTask::Publish(files));
         pending.extend(
             dcim.into_iter()
                 .rev()
@@ -336,14 +340,14 @@ impl Scanner {
         &self,
         directory: &Directory,
         relative: &Path,
-        name: OsString,
+        name: &OsStr,
         children: &mut Vec<OsString>,
         files: &mut Vec<SourceFile>,
     ) -> bool {
-        let name_path = Path::new(&name);
+        let name_path = Path::new(name);
         let kind = name_path.extension().and_then(Kind::from_extension);
-        match self.read(|| directory.inspect(&name, kind.is_some())) {
-            Ok(Some(Entry::Directory)) => children.push(name),
+        match self.read(|| directory.inspect(name, kind.is_some())) {
+            Ok(Some(Entry::Directory)) => children.push(name.to_owned()),
             Ok(Some(Entry::File {
                 len,
                 modified,

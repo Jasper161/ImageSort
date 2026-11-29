@@ -8,8 +8,8 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use eframe::egui::{self, Rect, Sense, Vec2};
 
 use crate::import::{
-    Command, Event, Folder, FolderKind, Importer, Job, Progress, Review, Settings, State,
-    UNDO_FOLDER,
+    Command, Event, Folder, FolderKind, Importer, Job, Progress, Review, ReviewWrite, Settings,
+    State, UNDO_FOLDER,
 };
 use crate::language::Language;
 use crate::preview_disk::DiskCache;
@@ -155,6 +155,8 @@ pub struct ImageSort {
     folder_drop: folder_drop::FolderDrop,
     photo_task: Option<PhotoTask>,
     validating: bool,
+    pending_folder: Option<(FolderKind, PathBuf)>,
+    review_write: Option<PendingReviewWrite>,
     session: Option<Session>,
     tab: Tab,
     gallery: Gallery,
@@ -173,6 +175,12 @@ pub struct ImageSort {
     progress: Option<Progress>,
     queue_open: bool,
     sequence: u64,
+}
+
+struct PendingReviewWrite {
+    write: Arc<ReviewWrite>,
+    ack: Option<Receiver<Result<(), String>>>,
+    retry_at: Instant,
 }
 
 impl ImageSort {
@@ -202,6 +210,8 @@ impl ImageSort {
             folder_drop: folder_drop::FolderDrop::default(),
             photo_task: None,
             validating: false,
+            pending_folder: None,
+            review_write: None,
             session: None,
             tab: Tab::Review,
             gallery: Gallery::default(),
@@ -317,6 +327,14 @@ impl ImageSort {
 
     fn choose_folder(&mut self, kind: FolderKind, path: PathBuf, ctx: &egui::Context) {
         self.flush_review(ctx, true);
+        if self.review_pending() {
+            self.pending_folder = Some((kind, path));
+            return;
+        }
+        self.open_folder(kind, path, ctx);
+    }
+
+    fn open_folder(&mut self, kind: FolderKind, path: PathBuf, ctx: &egui::Context) {
         if self.importer.is_none() && kind == FolderKind::Source {
             match Workers::start_bound(
                 path.clone(),
@@ -382,20 +400,84 @@ impl ImageSort {
         let (Some(session), Some(importer)) = (&mut self.session, &self.importer) else {
             return;
         };
-        if let Some(command) = session.catalog_command()
-            && let Err(error) = importer.commands.try_send(command)
+        let now = Instant::now();
+        if let Some(pending) = &mut self.review_write
+            && let Some(ack) = &pending.ack
         {
-            session.restore_catalog_command(error.into_inner());
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            return;
-        }
-        if let Some(command) = session.progress_command(ctx, flush_progress) {
-            if importer.commands.try_send(command).is_ok() {
-                session.progress_sent();
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            match ack.try_recv() {
+                Ok(Ok(())) => {
+                    session.catalog_saving = false;
+                    self.review_write = None;
+                }
+                Err(TryRecvError::Empty) => return,
+                result => {
+                    let error = match result {
+                        Ok(Err(error)) => error,
+                        _ => "Import worker disconnected".into(),
+                    };
+                    let message = self.settings.language.text(
+                        "Could not save the review session.",
+                        "Die Sichtung konnte nicht gespeichert werden.",
+                    );
+                    self.error = Some(format!("{message} {error}"));
+                    pending.ack = None;
+                    pending.retry_at = now + Duration::from_secs(1);
+                    self.pending_folder = None;
+                }
             }
         }
+        if self.review_write.is_none() {
+            let write = if let Some(catalog) = session.catalog_command() {
+                session.catalog_saving = true;
+                catalog
+            } else if let Some(progress) = session.take_progress(ctx, flush_progress) {
+                progress
+            } else {
+                return;
+            };
+            self.review_write = Some(PendingReviewWrite {
+                write: Arc::new(write),
+                ack: None,
+                retry_at: now,
+            });
+        }
+        let pending = self.review_write.as_mut().expect("pending review write");
+        if now < pending.retry_at {
+            ctx.request_repaint_after(pending.retry_at - now);
+            return;
+        }
+        let (send, receive) = bounded(1);
+        match importer
+            .commands
+            .try_send(Command::SaveReview(pending.write.clone(), send))
+        {
+            Ok(()) => pending.ack = Some(receive),
+            Err(error) => {
+                pending.retry_at = now + Duration::from_millis(100);
+                if error.is_disconnected() {
+                    self.error = Some(
+                        self.settings
+                            .language
+                            .text(
+                                "Review storage is unavailable.",
+                                "Der Sichtungsspeicher ist nicht verfügbar.",
+                            )
+                            .into(),
+                    );
+                    self.pending_folder = None;
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    fn review_pending(&self) -> bool {
+        self.importer.is_some()
+            && (self.review_write.is_some()
+                || self
+                    .session
+                    .as_ref()
+                    .is_some_and(Session::has_pending_writes))
     }
 
     fn send(&mut self, command: Command) -> bool {
@@ -440,7 +522,20 @@ impl ImageSort {
             return false;
         };
         self.flush_review(ctx, true);
-        if self.importer.is_none()
+        if since.elapsed() >= Duration::from_secs(3) && self.review_pending() {
+            self.closing = None;
+            self.close_barrier = None;
+            self.error = Some(
+                self.settings
+                    .language
+                    .text(
+                        "Review changes are still waiting to be saved.",
+                        "Änderungen an der Sichtung warten noch darauf, gespeichert zu werden.",
+                    )
+                    .into(),
+            );
+            ctx.request_repaint();
+        } else if self.importer.is_none()
             || since.elapsed() >= Duration::from_secs(3)
             || self
                 .close_barrier
@@ -453,10 +548,7 @@ impl ImageSort {
         } else {
             if self.close_barrier.is_none()
                 && !self.settings_pending
-                && self
-                    .session
-                    .as_ref()
-                    .is_none_or(|session| !session.has_pending_writes())
+                && !self.review_pending()
                 && let Some(importer) = &self.importer
             {
                 let (ack, receiver) = bounded(1);
@@ -1192,6 +1284,7 @@ impl eframe::App for ImageSort {
         self.poll_picker(ctx);
         let mut picking = self.picker.is_some()
             || self.validating
+            || self.pending_folder.is_some()
             || self.photo_task.as_ref().is_some_and(|task| task.modal)
             || self.settings_dialog.is_some()
             || self.undo_confirm.is_some();
@@ -1247,9 +1340,16 @@ impl eframe::App for ImageSort {
         let controls = controls && self.undo_confirm.is_none();
         if let Some(session) = &mut self.session {
             session.set_transfer_pressure(copying);
-            session.poll(ctx);
+            if self.pending_folder.is_none() && !self.validating {
+                session.poll(ctx);
+            }
         }
-        self.flush_review(ctx, false);
+        self.flush_review(ctx, self.pending_folder.is_some());
+        if !self.review_pending()
+            && let Some((kind, path)) = self.pending_folder.take()
+        {
+            self.open_folder(kind, path, ctx);
+        }
         self.gallery.poll(ctx);
         let action = if self.tab == Tab::Imported {
             self.gallery.show(
@@ -1261,6 +1361,7 @@ impl eframe::App for ImageSort {
                 self.ram_saving,
             )
         } else if let Some(session) = &mut self.session {
+            session.review_progress_paused = self.pending_folder.is_some() || self.validating;
             let existing = session
                 .accepted_job()
                 .and_then(|id| self.transfers.find(id).ok())

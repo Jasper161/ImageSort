@@ -848,8 +848,11 @@ fn acceptance_interrupted_before_commit_leaves_no_queued_job() {
 
 #[test]
 fn offline_review_keeps_choices_and_intents_across_reconnect_and_restart() {
-    use super::{Command, Decision, Event, FolderKind};
+    use super::{Command, Decision, Event, FolderKind, ReviewWrite};
     use crate::catalog::{Pairing, pair_directory};
+    use crossbeam_channel::bounded;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     let fixture = Fixture::new();
     let pair = fixture.pair();
@@ -873,17 +876,21 @@ fn offline_review_keeps_choices_and_intents_across_reconnect_and_restart() {
         ambiguous.push(Pairing::JpegOnly(skip.clone()));
         ambiguous.push(Pairing::JpegOnly(preview_only));
         ambiguous.push(Pairing::RawOnly(changed.clone()));
-        commands.send(Command::Catalog { session: session.clone(), records: ambiguous, complete: false, seen: None }).unwrap();
+        let (ack, saved) = bounded(1);
+        commands.send(Command::SaveReview(Arc::new(ReviewWrite::Catalog { session: session.clone(), records: ambiguous, complete: false, seen: None }), ack)).unwrap();
+        assert!(saved.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
         fs::rename(&fixture.source, &offline).unwrap();
         assert!(matches!(next_event(events), Event::SourceDisconnected));
         assert!(!access.is_open());
         commands.send(Command::Decide { token: 1, session: session.clone(), photo: skip_key.clone(), decision: Decision::Skip }).unwrap();
         assert!(matches!(next_event(events), Event::Decided(1, Ok(()))));
-        commands.send(Command::ReviewProgress {
+        let (ack, saved) = bounded(1);
+        commands.send(Command::SaveReview(Arc::new(ReviewWrite::ReviewProgress {
             session: session.clone(),
             cursor: Some(group.clone()),
             viewed: vec![preview_key.clone(), preview_key.clone()],
-        }).unwrap();
+        }), ack)).unwrap();
+        assert!(saved.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
         commands.send(Command::Decide {
             token: 2, session, photo: group.clone(), decision: Decision::Choose(vec![jpeg.clone(), raw.clone()]),
         }).unwrap();
@@ -1141,6 +1148,110 @@ fn completed_rescan_drops_missing_catalog_rows_and_keeps_the_stable_cursor() {
     assert_eq!(review.records, vec![current]);
     assert!(review.skipped.contains(&cursor));
     assert_eq!(review.cursor, Some(cursor));
+}
+
+#[test]
+fn progress_write_acknowledges_transaction_failure_then_success_on_retry() {
+    use super::{Command, Event, FolderKind, ReviewWrite};
+    use crossbeam_channel::bounded;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let fixture = Fixture::new();
+    let photo = fixture.file("seen.JPG", b"seen").review_key();
+    let folder = Folder::read(&fixture.source).unwrap();
+    fixture.with_coordinator(|commands, events, _| {
+        commands
+            .send(Command::Folder(FolderKind::Source, fixture.source.clone()))
+            .unwrap();
+        assert!(matches!(next_event(events), Event::ReviewOpened(_, _)));
+        let db = rusqlite::Connection::open(fixture.db.join("import.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_progress BEFORE INSERT ON review_views
+             BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+        )
+        .unwrap();
+        let write = Arc::new(ReviewWrite::ReviewProgress {
+            session: folder.session_key(),
+            cursor: Some(photo.clone()),
+            viewed: vec![photo.clone()],
+        });
+        let save = || {
+            let (ack, saved) = bounded(1);
+            commands
+                .send(Command::SaveReview(write.clone(), ack))
+                .unwrap();
+            saved.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        assert!(save().is_err());
+        db.execute_batch("DROP TRIGGER fail_progress").unwrap();
+        assert!(save().is_ok());
+    });
+    let review = fixture.open().open_review(&folder).unwrap();
+    assert_eq!(review.cursor, Some(photo.clone()));
+    assert!(review.viewed.contains(&photo));
+}
+
+#[test]
+fn a_replaced_photo_has_no_old_review_state_but_keeps_its_import_history() {
+    use crate::catalog::Pairing;
+
+    let fixture = Fixture::new();
+    let original = fixture.file("current.JPG", b"original");
+    let skipped = fixture.file("skipped.JPG", b"old skipped photo");
+    let folder = Folder::read(&fixture.source).unwrap();
+    let session = folder.session_key();
+    let job = Job::new(
+        folder.clone(),
+        Folder::read(&fixture.target).unwrap(),
+        vec![original.clone()],
+    )
+    .unwrap();
+    let mut journal = fixture.open();
+    journal.open_review(&folder).unwrap();
+    let records = [
+        Pairing::JpegOnly(original.clone()),
+        Pairing::JpegOnly(skipped.clone()),
+    ];
+    journal.catalog(&session, &records, true, None).unwrap();
+    let photo = original.review_key();
+    let skipped_photo = skipped.review_key();
+    journal.accept_review(&job, &session).unwrap();
+    journal
+        .decision(&session, &skipped_photo, super::Decision::Skip)
+        .unwrap();
+    journal
+        .progress(
+            &session,
+            Some(&photo),
+            &[photo.clone(), skipped_photo.clone()],
+        )
+        .unwrap();
+    journal.catalog(&session, &records, true, None).unwrap();
+    assert_eq!(
+        journal.open_review(&folder).unwrap().accepted.get(&photo),
+        Some(&job.id)
+    );
+    let replacements = [
+        Pairing::JpegOnly(fixture.file("current.JPG", b"replacement image")),
+        Pairing::JpegOnly(fixture.file("skipped.JPG", b"replacement")),
+    ];
+    journal
+        .catalog(&session, &replacements, true, None)
+        .unwrap();
+    drop(journal);
+    let mut journal = fixture.open();
+    let review = journal.open_review(&folder).unwrap();
+    assert_eq!(review.records, replacements);
+    assert!(review.accepted.is_empty() && review.skipped.is_empty() && review.viewed.is_empty());
+    assert_eq!(review.cursor, Some(photo));
+    assert!(
+        journal
+            .list()
+            .unwrap()
+            .iter()
+            .any(|saved| saved.id == job.id)
+    );
 }
 
 #[test]

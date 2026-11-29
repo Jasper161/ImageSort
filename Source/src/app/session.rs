@@ -20,7 +20,7 @@ use eframe::egui;
 use crate::browse::Key;
 use crate::cache::Cache;
 use crate::catalog::{Kind, Pairing, PhotoId, PhotoMode, SourceFile};
-use crate::import::{Decision, Folder, Job, Review};
+use crate::import::{Decision, Folder, Job, Review, ReviewWrite};
 use crate::language::Language;
 use crate::preview::FitHistogram;
 use crate::source::FileIdentity;
@@ -56,6 +56,7 @@ struct FileFilter {
     kind: Kind,
     indices: Vec<usize>,
     viewed_count: usize,
+    decided_count: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -127,14 +128,17 @@ pub(super) struct Session {
     photos: HashMap<String, PhotoId>,
     catalog_delta: Vec<Pairing>,
     catalog_dirty: bool,
+    pub(super) catalog_saving: bool,
     catalog_complete: bool,
     scan_seen: HashSet<String>,
     catalog_seen: Option<HashSet<String>>,
     progress_due: Option<Instant>,
+    pub(super) review_progress_paused: bool,
     viewed: HashSet<String>,
     viewed_count: usize,
     pending_views: Vec<String>,
     preview_versions: Vec<Option<String>>,
+    version_counts: HashMap<String, usize>,
     local_versions: HashSet<String>,
     local_count: usize,
     checked_local: Option<Instant>,
@@ -190,14 +194,17 @@ impl Session {
             photos: HashMap::new(),
             catalog_delta: Vec::new(),
             catalog_dirty: false,
+            catalog_saving: false,
             catalog_complete: false,
             scan_seen: HashSet::new(),
             catalog_seen: None,
             progress_due: None,
+            review_progress_paused: false,
             viewed: HashSet::new(),
             viewed_count: 0,
             pending_views: Vec::new(),
             preview_versions: Vec::new(),
+            version_counts: HashMap::new(),
             local_versions: HashSet::new(),
             local_count: 0,
             checked_local: None,
@@ -224,6 +231,7 @@ impl Session {
             }
             if let Some(job) = review.accepted.get(&key) {
                 session.accepted.insert(id, job.clone());
+                session.skipped.remove(&id);
             }
             if let Some(files) = review.choices.get(&key) {
                 session.choices.insert(id, choice_for_files(&record, files));
@@ -288,6 +296,7 @@ impl Session {
             kind,
             indices: Vec::new(),
             viewed_count: 0,
+            decided_count: 0,
         });
         self.rebuild_filtered_indices();
         self.ensure_visible_selection();
@@ -316,6 +325,12 @@ impl Session {
                 .iter()
                 .filter_map(|&index| self.photo_keys.get(index))
                 .filter(|key| self.viewed.contains(*key))
+                .count();
+            filter.decided_count = self
+                .skipped
+                .iter()
+                .chain(self.accepted.keys())
+                .filter(|id| self.records[id.0].has_kind(filter.kind))
                 .count();
         }
     }
@@ -366,14 +381,22 @@ impl Session {
     }
 
     fn visible_decided_count(&self) -> usize {
-        let Some(kind) = self.filtered_kind() else {
-            return self.skipped.len() + self.accepted.len();
-        };
-        self.skipped
-            .iter()
-            .chain(self.accepted.keys())
-            .filter(|id| self.records[id.0].has_kind(kind))
-            .count()
+        self.file_filter.as_ref().map_or_else(
+            || self.skipped.len() + self.accepted.len(),
+            |filter| filter.decided_count,
+        )
+    }
+
+    fn decided_in_filter(&mut self, photo: PhotoId, added: bool) {
+        if let Some(filter) = &mut self.file_filter
+            && self.records[photo.0].has_kind(filter.kind)
+        {
+            if added {
+                filter.decided_count += 1;
+            } else {
+                filter.decided_count -= 1;
+            }
+        }
     }
 
     pub(super) fn load_imports(
@@ -399,9 +422,21 @@ impl Session {
 
     fn update_preview_version(&mut self, id: PhotoId) {
         if let Some(session) = &self.saved_session {
+            if let Some(old) = self.preview_versions[id.0].take()
+                && let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    self.version_counts.entry(old)
+            {
+                *entry.get_mut() -= 1;
+                if *entry.get() == 0 {
+                    entry.remove();
+                }
+            }
             self.preview_versions[id.0] = self
                 .preview_file_at(id)
                 .map(|file| crate::preview_disk::snapshot_version(session, file));
+            if let Some(version) = &self.preview_versions[id.0] {
+                *self.version_counts.entry(version.clone()).or_default() += 1;
+            }
             self.checked_local = None;
         }
     }
@@ -424,11 +459,10 @@ impl Session {
                     .map(|(key, _)| crate::preview_disk::snapshot_version(session, &key.file)),
             );
             self.local_count = self
-                .preview_versions
+                .local_versions
                 .iter()
-                .flatten()
-                .filter(|version| self.local_versions.contains(*version))
-                .count();
+                .filter_map(|version| self.version_counts.get(version))
+                .sum();
         }
         ctx.request_repaint_after(interval);
         self.local_count
@@ -488,16 +522,32 @@ impl Session {
                     if self.records[id.0] == record {
                         continue;
                     }
-                    let files = self
-                        .files_for_choice(id, self.choices.get(&id).copied().unwrap_or_default());
-                    self.choices.insert(id, choice_for_files(&record, &files));
+                    self.choices.remove(&id);
+                    let was_skipped = self.skipped.remove(&id);
+                    let was_accepted = self.accepted.remove(&id).is_some();
+                    if was_skipped || was_accepted {
+                        self.decided_in_filter(id, false);
+                    }
+                    if self.viewed.remove(&key) {
+                        self.viewed_count -= 1;
+                        self.pending_views.retain(|viewed| viewed != &key);
+                        rebuild_filter |= filtered_kind.is_some();
+                    }
                     rebuild_filter |= filtered_kind.is_some_and(|kind| {
                         self.records[id.0].has_kind(kind) != record.has_kind(kind)
                     });
                     self.records[id.0] = record.clone();
                     self.update_preview_version(id);
                     self.preview_revision += 1;
+                    if self
+                        .import_key
+                        .as_ref()
+                        .is_some_and(|cached| cached.selection.photo == id)
+                    {
+                        self.import_key = None;
+                    }
                     if self.current == Some(id) {
+                        self.inspected_selection = None;
                         self.invalidate_preview(false);
                     }
                 } else {
@@ -538,12 +588,12 @@ impl Session {
         }
     }
 
-    pub(super) fn catalog_command(&mut self) -> Option<crate::import::Command> {
+    pub(super) fn catalog_command(&mut self) -> Option<ReviewWrite> {
         if !self.catalog_dirty {
             return None;
         }
         self.catalog_dirty = false;
-        Some(crate::import::Command::Catalog {
+        Some(ReviewWrite::Catalog {
             session: self.saved_session.clone()?,
             records: std::mem::take(&mut self.catalog_delta),
             complete: self.catalog_complete,
@@ -551,12 +601,8 @@ impl Session {
         })
     }
 
-    pub(super) fn restore_catalog_command(&mut self, command: crate::import::Command) {
-        if let crate::import::Command::Catalog { records, seen, .. } = command {
-            self.catalog_delta = records;
-            self.catalog_seen = seen;
-            self.catalog_dirty = true;
-        }
+    pub(super) fn catalog_pending(&self) -> bool {
+        self.catalog_dirty || self.catalog_saving
     }
 
     fn finish_catalog(&mut self) {
@@ -576,6 +622,9 @@ impl Session {
     fn remove_unseen(&mut self, seen: &HashSet<String>) {
         let mut positions = vec![None; self.records.len()];
         self.photos.clear();
+        self.version_counts.clear();
+        self.viewed.retain(|key| seen.contains(key));
+        self.pending_views.retain(|key| seen.contains(key));
         for (index, ((key, record), version)) in std::mem::take(&mut self.photo_keys)
             .into_iter()
             .zip(std::mem::take(&mut self.records))
@@ -588,6 +637,9 @@ impl Session {
                 self.photos.insert(key.clone(), id);
                 self.photo_keys.push(key);
                 self.records.push(record);
+                if let Some(version) = &version {
+                    *self.version_counts.entry(version.clone()).or_default() += 1;
+                }
                 self.preview_versions.push(version);
             }
         }
@@ -646,7 +698,8 @@ impl Session {
     }
 
     fn record_displayed_photo(&mut self, ctx: &egui::Context) {
-        if let Some(photo) = self.current
+        if !self.review_progress_paused
+            && let Some(photo) = self.current
             && let Some(key) = self.mark_viewed(photo)
         {
             self.pending_views.push(key);
@@ -655,34 +708,31 @@ impl Session {
         }
     }
 
-    pub(super) fn progress_command(
-        &self,
+    pub(super) fn take_progress(
+        &mut self,
         ctx: &egui::Context,
         flush: bool,
-    ) -> Option<crate::import::Command> {
+    ) -> Option<ReviewWrite> {
         let deadline = self.progress_due?;
         let delay = deadline.saturating_duration_since(Instant::now());
         if !flush && !delay.is_zero() {
             ctx.request_repaint_after(delay);
             return None;
         }
-        Some(crate::import::Command::ReviewProgress {
-            session: self.saved_session.clone()?,
+        let session = self.saved_session.clone()?;
+        self.progress_due = None;
+        Some(ReviewWrite::ReviewProgress {
+            session,
             cursor: self
                 .current
                 .and_then(|photo| self.photo_keys.get(photo.0))
                 .cloned(),
-            viewed: self.pending_views.clone(),
+            viewed: std::mem::take(&mut self.pending_views),
         })
     }
 
-    pub(super) fn progress_sent(&mut self) {
-        self.progress_due = None;
-        self.pending_views.clear();
-    }
-
     pub(super) fn has_pending_writes(&self) -> bool {
-        self.catalog_dirty || self.progress_due.is_some() || self.is_saving()
+        self.catalog_pending() || self.progress_due.is_some() || self.is_saving()
     }
 
     pub(super) fn decision_command(
@@ -725,7 +775,9 @@ impl Session {
         }
         match decision {
             Decision::Skip => {
-                self.skipped.insert(photo);
+                if self.skipped.insert(photo) {
+                    self.decided_in_filter(photo, true);
+                }
                 let _ = self.mark_viewed(photo);
                 if self.current == Some(photo) {
                     self.select(1);
@@ -766,6 +818,7 @@ impl Session {
         };
         if self.accepted.get(&photo) == Some(&job.id) {
             self.accepted.remove(&photo);
+            self.decided_in_filter(photo, false);
         }
         if show_photo && !self.is_saving() && self.current != Some(photo) {
             self.go_to(photo.0);
@@ -985,8 +1038,11 @@ impl Session {
 
         self.cancel_acceptance();
         if let Some(job) = job {
-            self.accepted.insert(photo, job);
-            self.skipped.remove(&photo);
+            let newly_accepted = self.accepted.insert(photo, job).is_none();
+            let was_skipped = self.skipped.remove(&photo);
+            if newly_accepted && !was_skipped {
+                self.decided_in_filter(photo, true);
+            }
             let _ = self.mark_viewed(photo);
             if self.current == Some(photo) {
                 self.select(1);

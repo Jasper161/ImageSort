@@ -23,12 +23,12 @@ impl<R: Read + Seek> ReadBox<&mut R> for FtypBox {
   fn read_box(reader: &mut R, header: BoxHeader) -> Result<Self> {
     let major = reader.read_u32::<BigEndian>()?;
     let minor = reader.read_u32::<BigEndian>()?;
-    if header.size % 4 != 0 {
+    let remaining = header.remaining(reader)?;
+    if remaining % 4 != 0 {
       return Err(BmffError::Parse("invalid ftyp size".into()));
     }
-    let brand_count = (header.size - 16) / 4; // header + major + minor
-
-    let mut brands = Vec::new();
+    let brand_count = remaining / 4;
+    let mut brands = header.table(reader, brand_count, 4)?;
     for _ in 0..brand_count {
       let b = reader.read_u32::<BigEndian>()?;
       brands.push(From::from(b));

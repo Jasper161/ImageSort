@@ -12,6 +12,30 @@ use super::{
     opaque_jpeg_image, orient, orient_region, oriented_dimensions,
 };
 
+#[test]
+fn bmff_keeps_extended_headers_and_final_boxes_with_implicit_size() {
+    use rawler::formats::bmff::parse_buffer;
+
+    let mut file = Vec::new();
+    file.extend_from_slice(&1u32.to_be_bytes());
+    file.extend_from_slice(b"ftyp");
+    file.extend_from_slice(&28u64.to_be_bytes());
+    file.extend_from_slice(b"crx \0\0\0\0crx ");
+    file.extend_from_slice(&36u32.to_be_bytes());
+    file.extend_from_slice(b"moov");
+    file.extend_from_slice(&28u32.to_be_bytes());
+    file.extend_from_slice(b"mvhd");
+    file.extend_from_slice(&[0; 20]);
+    file.extend_from_slice(&0u32.to_be_bytes());
+    file.extend_from_slice(b"mdat");
+    file.extend_from_slice(&[0; 12]);
+
+    let parsed = parse_buffer(&file).unwrap();
+    assert_eq!(parsed.ftyp.compatible_brands, [parsed.ftyp.major_brand]);
+    assert_eq!(parsed.mdat.header.size, 20);
+    assert!(parse_buffer(&file[..60]).is_err());
+}
+
 pub struct RawImage {
     image: image::RgbImage,
     orientation: u32,

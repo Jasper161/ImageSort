@@ -282,13 +282,22 @@ impl Journal {
                  ON CONFLICT(session, photo) DO UPDATE SET record=excluded.record",
                 )
                 .map_err(sql)?;
+            let mut existing = tx
+                .prepare_cached("SELECT record FROM review_catalog WHERE session=?1 AND photo=?2")
+                .map_err(sql)?;
             for record in records {
+                let photo = record.review_key();
+                let previous: Option<Vec<u8>> = existing
+                    .query_row(params![session, photo], |row| row.get(0))
+                    .optional()
+                    .map_err(sql)?;
+                if let Some(previous) = previous
+                    && serde_json::from_slice::<Pairing>(&previous)? != *record
+                {
+                    clear_review(&tx, session, &photo)?;
+                }
                 insert
-                    .execute(params![
-                        session,
-                        record.review_key(),
-                        serde_json::to_vec(record)?
-                    ])
+                    .execute(params![session, photo, serde_json::to_vec(record)?])
                     .map_err(sql)?;
             }
         }
@@ -311,6 +320,7 @@ impl Journal {
                 .prepare("DELETE FROM review_catalog WHERE session=?1 AND photo=?2")
                 .map_err(sql)?;
             for photo in stale {
+                clear_review(&tx, session, &photo)?;
                 remove.execute(params![session, photo]).map_err(sql)?;
             }
         }
@@ -569,6 +579,18 @@ fn prepare_private_directory(directory: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(path)
+}
+
+fn clear_review(db: &Connection, session: &str, photo: &str) -> io::Result<()> {
+    db.prepare_cached("DELETE FROM photo_review WHERE session=?1 AND photo=?2")
+        .map_err(sql)?
+        .execute(params![session, photo])
+        .map_err(sql)?;
+    db.prepare_cached("DELETE FROM review_views WHERE session=?1 AND photo=?2")
+        .map_err(sql)?
+        .execute(params![session, photo])
+        .map_err(sql)?;
+    Ok(())
 }
 
 fn photo_review(db: &Connection, session: &str, photo: &str) -> io::Result<PhotoReview> {

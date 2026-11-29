@@ -10,6 +10,8 @@ ImageSort starts maximized with standard window controls.
 
 Click a photo in the filmstrip or use **Left** and **Right**. Double-click the preview to switch between fit and 100%. Scroll over the image to zoom around the pointer and drag to pan. Press **0** for fit, **1** for one JPEG pixel per physical display pixel, or **F** to toggle fullscreen. **Esc** exits fullscreen.
 
+Each source thumbnail shows its saved review status next to the photo number: a green check means selected for import, amber double chevrons (`>>`) mean skipped, a solid dot means viewed without a decision, and an empty circle means not yet viewed. Hover over a thumbnail or the symbol legend above the filmstrip for an explanation. A check appears once the selection is saved, even if its transfer is still queued. Undoing an import returns the photo to viewed without a decision.
+
 The **Metadata** panel shows the selected JPEG and RAW sizes in decimal MB and their bit depths when the file headers provide them. It also shows ISO, aperture, focal length, shutter speed, and other EXIF fields from the JPEG. The viewer can show a histogram of the fit preview.
 
 Right-click the photo to access available file actions. **Copy** puts a decoded JPEG on the clipboard. **Save as…** writes a copy of the selected original. **Show file location** opens the file's location when the source is online.

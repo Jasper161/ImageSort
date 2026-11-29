@@ -368,8 +368,8 @@ fn restart_offline_displays_a_versioned_snapshot_and_rejects_corrupt_pixels() {
         }
         assert_eq!(session.viewed_count, usize::from(!corrupt));
         if !corrupt {
-            let Some(crate::import::Command::ReviewProgress { viewed, .. }) =
-                session.progress_command(&ctx, true)
+            let Some(ReviewWrite::ReviewProgress { viewed, .. }) =
+                session.take_progress(&ctx, true)
             else {
                 panic!("expected a saved view")
             };
@@ -915,6 +915,8 @@ fn viewport_arrows_reveal_on_the_side_and_follow_the_thumbnail_order() {
         )
         .shapes
         .iter()
+        // Only inspect the viewer; the filmstrip status legend also has chevrons.
+        .filter(|shape| shape.clip_rect.contains(egui::pos2(500.0, 380.0)))
         .filter_map(|shape| match &shape.shape {
             egui::Shape::Path(path) if path.stroke.width == 1.8 && path.points.len() == 3 => {
                 Some(path.points[1])

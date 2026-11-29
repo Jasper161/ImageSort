@@ -6,7 +6,86 @@ use crate::ui::{self as chrome, ButtonKind};
 
 use super::{ReviewAction, Session};
 
+#[derive(Clone, Copy)]
+enum PhotoStatus {
+    Kept,
+    Skipped,
+    Viewed,
+    Unviewed,
+}
+
+impl PhotoStatus {
+    fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::Kept => language.text("Selected for import", "Für den Import ausgewählt"),
+            Self::Skipped => language.text("Skipped", "Übersprungen"),
+            Self::Viewed => language.text(
+                "Viewed · no decision yet",
+                "Angesehen · noch nicht entschieden",
+            ),
+            Self::Unviewed => language.text("Not viewed yet", "Noch nicht angesehen"),
+        }
+    }
+
+    fn paint(self, painter: &egui::Painter, rect: Rect) {
+        let colors = chrome::palette(painter.ctx());
+        let color = match self {
+            Self::Kept => colors.success,
+            Self::Skipped => colors.warning,
+            Self::Viewed | Self::Unviewed => colors.muted,
+        };
+        let stroke = egui::Stroke::new(1.8_f32, color);
+        let center = rect.center();
+        match self {
+            Self::Kept => {
+                painter.add(egui::Shape::line(
+                    vec![
+                        center + egui::vec2(-5.0, 0.0),
+                        center + egui::vec2(-1.5, 3.5),
+                        center + egui::vec2(5.5, -4.0),
+                    ],
+                    stroke,
+                ));
+            }
+            Self::Skipped => {
+                for x in [-3.5, 2.5] {
+                    painter.add(egui::Shape::line(
+                        vec![
+                            center + egui::vec2(x - 2.0, -4.0),
+                            center + egui::vec2(x + 2.0, 0.0),
+                            center + egui::vec2(x - 2.0, 4.0),
+                        ],
+                        stroke,
+                    ));
+                }
+            }
+            Self::Viewed => {
+                painter.circle_filled(center, 3.0, color);
+            }
+            Self::Unviewed => {
+                painter.circle_stroke(center, 4.0, stroke);
+            }
+        }
+    }
+}
+
 impl Session {
+    fn photo_status(&self, photo: PhotoId) -> PhotoStatus {
+        if self.accepted.contains_key(&photo) {
+            PhotoStatus::Kept
+        } else if self.skipped.contains(&photo) {
+            PhotoStatus::Skipped
+        } else if self
+            .photo_keys
+            .get(photo.0)
+            .is_some_and(|key| self.viewed.contains(key))
+        {
+            PhotoStatus::Viewed
+        } else {
+            PhotoStatus::Unviewed
+        }
+    }
+
     pub(super) fn filmstrip(
         &mut self,
         ctx: &egui::Context,
@@ -61,6 +140,22 @@ impl Session {
                         clicked
                     })
                     .inner;
+                if !self.gallery {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for status in [
+                            PhotoStatus::Kept,
+                            PhotoStatus::Skipped,
+                            PhotoStatus::Viewed,
+                            PhotoStatus::Unviewed,
+                        ] {
+                            let (rect, response) =
+                                ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
+                            status.paint(ui.painter(), rect);
+                            response.on_hover_text(status.label(language));
+                        }
+                    });
+                }
                 ui.add_space(3.0);
                 let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
                 let scroll_to = self.scroll_to.take();
@@ -172,8 +267,38 @@ impl Session {
                             );
                             painter.galley(frame.center() - text.size() / 2.0, text, colors.muted);
                         }
+                        let caption = Rect::from_min_max(
+                            egui::pos2(rect.left() + 5.0, rect.bottom() - 21.0),
+                            rect.max - egui::vec2(5.0, 1.0),
+                        );
+                        let mut number_center = caption.center();
+                        if !self.gallery {
+                            let status = self.photo_status(PhotoId(index));
+                            let badge = Rect::from_center_size(
+                                egui::pos2(caption.right() - 9.0, caption.center().y),
+                                egui::vec2(18.0, 18.0),
+                            );
+                            status.paint(&painter, badge);
+                            number_center.x = (caption.left() + badge.left()) * 0.5;
+                            let name = self.records[index]
+                                .files()
+                                .next()
+                                .expect("photo with a member")
+                                .relative
+                                .display();
+                            let label = format!("{name}\n{}", status.label(language));
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    controls,
+                                    current,
+                                    &label,
+                                )
+                            });
+                            response.clone().on_hover_text(label);
+                        }
                         painter.text(
-                            egui::pos2(rect.center().x, rect.bottom() - 11.0),
+                            number_center,
                             egui::Align2::CENTER_CENTER,
                             (self.visible_position(index).unwrap() + 1).to_string(),
                             egui::FontId::monospace(11.0),

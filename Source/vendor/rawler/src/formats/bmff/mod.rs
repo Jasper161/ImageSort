@@ -67,9 +67,13 @@ pub struct BoxHeader {
 }
 
 impl BoxHeader {
-  pub fn parse<R: Read + Seek>(mut reader: R) -> Result<Self> {
+  const MAX_CHILDREN: usize = 4096;
+
+  fn parse<R: Read + Seek>(mut reader: R, boundary: u64, remaining_boxes: &mut usize) -> Result<Self> {
     let start = reader.stream_position()?;
+    *remaining_boxes = remaining_boxes.checked_sub(1).ok_or_else(|| BmffError::Parse("Too many BMFF boxes in a container".into()))?;
     let mut size = reader.read_u32::<BigEndian>()? as u64;
+    let extends_to_end = size == 0;
     let typ = reader.read_u32::<BigEndian>()?.into();
     if size == 1 {
       size = reader.read_u64::<BigEndian>()?;
@@ -82,13 +86,40 @@ impl BoxHeader {
     }
 
     let current = reader.stream_position()?;
+    let header_len = current - start;
+    let remaining = boundary.checked_sub(start).ok_or_else(|| BmffError::Parse("BMFF box starts outside its container".into()))?;
+    if extends_to_end {
+      size = remaining;
+    }
+    if size < header_len || size > remaining {
+      return Err(BmffError::Parse("BMFF box size exceeds its bounds".into()));
+    }
     Ok(BoxHeader {
       size,
       typ,
       uuid,
       offset: start,
-      header_len: current - start,
+      header_len,
     })
+  }
+
+  fn remaining<R: Seek>(&self, reader: &mut R) -> Result<u64> {
+    self.end_offset().checked_sub(reader.stream_position()?).ok_or_else(|| BmffError::Parse("Read past the BMFF box".into()))
+  }
+
+  fn finish<R: Seek>(&self, reader: &mut R) -> Result<u64> {
+    self.remaining(reader)?;
+    Ok(reader.seek(SeekFrom::Start(self.end_offset()))?)
+  }
+
+  fn table<T, R: Seek>(&self, reader: &mut R, count: u64, wire_size: u64) -> Result<Vec<T>> {
+    const MAX_TABLE_BYTES: usize = 16 << 20;
+    if count > self.remaining(reader)? / wire_size || count > (MAX_TABLE_BYTES / std::mem::size_of::<T>().max(1)) as u64 {
+      return Err(BmffError::Parse("BMFF table exceeds its box or memory limit".into()));
+    }
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(count as usize).map_err(|_| BmffError::Parse("Cannot allocate BMFF table".into()))?;
+    Ok(entries)
   }
 
   pub fn end_offset(&self) -> u64 {
@@ -146,10 +177,12 @@ impl FileBox {
     let mut vendors = Vec::new();
     let mut cr3xpacket = None;
 
+    let mut remaining_boxes = BoxHeader::MAX_CHILDREN;
     while current < size {
       // get box?
 
-      let header = BoxHeader::parse(&mut file)?;
+      let header = BoxHeader::parse(&mut file, size, &mut remaining_boxes)?;
+      let bounds = header.clone();
 
       //let ftyp = Some(FtypBox::read_box(&mut file, header)?);
 
@@ -182,12 +215,7 @@ impl FileBox {
           }
         }
       }
-      if file.stream_position()? != current {
-        current = file.stream_position()?;
-      } else {
-        // If parsing has not moved cursor, we probably have a corrupt file or it's not a BMFF at all.
-        return Err(BmffError::Parse("Unable to find valid BMFF box, corrupt file?".into()));
-      }
+      current = bounds.finish(&mut file)?;
     }
 
     Ok(Self {

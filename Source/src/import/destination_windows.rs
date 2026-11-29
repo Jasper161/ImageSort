@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::Storage::FileSystem::{
     BusType1394 as BUS_TYPE_FIREWIRE, BusTypeMmc as BUS_TYPE_MMC, BusTypeSd as BUS_TYPE_SD,
     BusTypeUsb as BUS_TYPE_USB, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationByHandleW, GetVolumePathNameW,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileInformationByHandle,
+    FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileDispositionInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationByHandleW,
+    GetVolumePathNameW, MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::{
     IO::DeviceIoControl,
@@ -150,6 +150,15 @@ impl Parent {
             .write(true)
             .create_new(true)
             .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.join(name)?)
+    }
+
+    pub fn pin_identity(&self, name: &Path) -> io::Result<File> {
+        // Keep the identity alive without preventing the existing write or final rename.
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(self.join(name)?)
     }

@@ -34,7 +34,10 @@ impl Session {
                             let previous = self.choices.get(&id).copied().unwrap_or_default();
                             let mut choice = previous;
                             ui.add_enabled_ui(
-                                controls && !self.is_saving() && self.saved_session.is_some(),
+                                controls
+                                    && !self.is_saving()
+                                    && !self.catalog_pending()
+                                    && self.saved_session.is_some(),
                                 |ui| {
                                     if self.filtered_kind() != Some(Kind::Raw) {
                                         choose_member(ui, "JPEG", jpegs, &mut choice.jpeg);
