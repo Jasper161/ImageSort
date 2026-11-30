@@ -50,6 +50,69 @@ pub fn heading(ui: &mut egui::Ui, label: &str) {
     ui.label(RichText::new(label).size(14.0).strong());
 }
 
+pub fn collapse_toggle(
+    ui: &mut egui::Ui,
+    position: egui::Pos2,
+    points_right: bool,
+    hint: &str,
+) -> Response {
+    let toggle = ui.put(
+        Rect::from_min_size(position, egui::Vec2::splat(24.0)),
+        Button::new("").small().frame_when_inactive(false),
+    );
+    let enabled = toggle.enabled();
+    toggle.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, hint));
+    let center = toggle.rect.center();
+    let direction = if points_right { 1.0 } else { -1.0 };
+    let colors = palette(ui.ctx());
+    ui.painter().add(egui::Shape::line(
+        vec![
+            center + egui::vec2(-2.0 * direction, -4.0),
+            center + egui::vec2(2.0 * direction, 0.0),
+            center + egui::vec2(-2.0 * direction, 4.0),
+        ],
+        Stroke::new(1.6_f32, if enabled { colors.text } else { colors.muted }),
+    ));
+    toggle.on_hover_text(hint)
+}
+
+pub fn grid_toggle(ui: &mut egui::Ui, enabled: bool, grid: bool) -> bool {
+    let language = Language::current(ui.ctx());
+    let hint = if grid {
+        language.text("Single photo", "Einzelansicht")
+    } else {
+        language.text("Show photo grid", "Fotoraster anzeigen")
+    };
+    let toggle = button(ui, enabled, ButtonKind::Toggle(grid), "", 32.0, hint);
+    toggle.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, grid, hint)
+    });
+    let colors = palette(ui.ctx());
+    let color = if !enabled {
+        colors.muted
+    } else if grid {
+        colors.accent
+    } else {
+        colors.text
+    };
+    for y in [-5.0, 0.0, 5.0] {
+        for x in [-5.0, 0.0, 5.0] {
+            ui.painter().rect_filled(
+                Rect::from_center_size(
+                    toggle.rect.center() + egui::vec2(x, y),
+                    egui::Vec2::splat(3.0),
+                ),
+                0.5,
+                color,
+            );
+        }
+    }
+    if toggle.clicked_by(egui::PointerButton::Primary) {
+        toggle.surrender_focus();
+    }
+    toggle.clicked()
+}
+
 #[derive(Clone, Copy)]
 pub enum ButtonKind {
     Primary,

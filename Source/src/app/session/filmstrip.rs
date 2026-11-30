@@ -2,12 +2,12 @@ use eframe::egui::{self, Color32, Rect, Sense};
 
 use crate::catalog::{Pairing, PhotoId};
 use crate::language::Language;
-use crate::ui::{self as chrome, ButtonKind};
+use crate::ui as chrome;
 
 use super::{ReviewAction, Session};
 
 #[derive(Clone, Copy)]
-enum PhotoStatus {
+pub(super) enum PhotoStatus {
     Kept,
     Skipped,
     Viewed,
@@ -15,7 +15,7 @@ enum PhotoStatus {
 }
 
 impl PhotoStatus {
-    fn label(self, language: Language) -> &'static str {
+    pub(super) fn label(self, language: Language) -> &'static str {
         match self {
             Self::Kept => language.text("Selected for import", "Für den Import ausgewählt"),
             Self::Skipped => language.text("Skipped", "Übersprungen"),
@@ -27,7 +27,7 @@ impl PhotoStatus {
         }
     }
 
-    fn paint(self, painter: &egui::Painter, rect: Rect) {
+    pub(super) fn paint(self, painter: &egui::Painter, rect: Rect) {
         let colors = chrome::palette(painter.ctx());
         let color = match self {
             Self::Kept => colors.success,
@@ -70,7 +70,7 @@ impl PhotoStatus {
 }
 
 impl Session {
-    fn photo_status(&self, photo: PhotoId) -> PhotoStatus {
+    pub(super) fn photo_status(&self, photo: PhotoId) -> PhotoStatus {
         if self.accepted.contains_key(&photo) {
             PhotoStatus::Kept
         } else if self.skipped.contains(&photo) {
@@ -96,23 +96,80 @@ impl Session {
         const ROW: f32 = 77.0;
         let mut selected = None;
         let mut action = None;
+        let open = self.filmstrip_open;
+        let margin = if open { 8 } else { 6 };
+        let width = if !open {
+            42.0
+        } else if chrome::compact(ctx) {
+            103.0
+        } else {
+            138.0
+        };
         egui::SidePanel::left("filmstrip")
             .resizable(false)
-            .exact_width(if chrome::compact(ctx) { 103.0 } else { 138.0 })
-            .frame(chrome::panel(colors.panel, 8, 9))
+            .exact_width(width)
+            .frame(chrome::panel(colors.panel, margin, 8))
             .show(ctx, |ui| {
-                let rect = ui.max_rect().expand2(egui::vec2(8.0, 9.0));
+                let rect = ui.max_rect().expand2(egui::vec2(f32::from(margin), 8.0));
                 chrome::edge(ui, rect.right_top(), rect.right_bottom());
-                let toggle_order = ui
-                    .horizontal(|ui| {
+                let (header, _) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
+                let hint = if open {
+                    language.text("Collapse thumbnails", "Miniaturansichten einklappen")
+                } else {
+                    language.text("Expand thumbnails", "Miniaturansichten ausklappen")
+                };
+                let builder = egui::UiBuilder::new()
+                    .id_salt("filmstrip-header")
+                    .max_rect(header);
+                let mut header_ui = ui.new_child(if controls {
+                    builder
+                } else {
+                    builder.disabled()
+                });
+                let toggle = chrome::collapse_toggle(
+                    &mut header_ui,
+                    header.left_top() + egui::vec2(if open { 0.0 } else { 3.0 }, 4.0),
+                    !open,
+                    hint,
+                );
+                if toggle.clicked() {
+                    self.filmstrip_open = !open;
+                    self.layout_changed();
+                    self.scroll_to = self.current.map(|photo| photo.0);
+                    if toggle.clicked_by(egui::PointerButton::Primary) {
+                        toggle.surrender_focus();
+                    }
+                    ctx.request_repaint();
+                }
+                if !self.filmstrip_open || !open {
+                    self.strip_rows = 0..0;
+                    return;
+                }
+                ui.painter().text(
+                    header.center(),
+                    egui::Align2::CENTER_CENTER,
+                    language.text("Photos", "Fotos"),
+                    egui::FontId::proportional(13.0),
+                    colors.text,
+                );
+                let enabled = controls && self.visible_count() > 1;
+                let toggle_order = header_ui
+                    .add_enabled_ui(enabled, |ui| {
                         let hint = if self.reverse_order {
                             language.text("Show first photo first", "Erstes Foto zuerst anzeigen")
                         } else {
                             language.text("Show last photo first", "Letztes Foto zuerst anzeigen")
                         };
-                        let enabled = controls && self.visible_count() > 1;
-                        let response =
-                            chrome::button(ui, enabled, ButtonKind::Secondary, "", 30.0, hint);
+                        let response = ui
+                            .put(
+                                Rect::from_min_size(
+                                    header.right_top() + egui::vec2(-24.0, 4.0),
+                                    egui::Vec2::splat(24.0),
+                                ),
+                                egui::Button::new("").small(),
+                            )
+                            .on_hover_text(hint);
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, hint)
                         });
@@ -120,6 +177,7 @@ impl Session {
                         let clicked = response.clicked();
                         if clicked {
                             self.reverse_order = !self.reverse_order;
+                            self.layout_changed();
                         }
                         let direction = if self.reverse_order { 1.0 } else { -1.0 };
                         let center = response.rect.center();
@@ -136,7 +194,6 @@ impl Session {
                             ],
                             stroke,
                         ));
-                        chrome::heading(ui, language.text("Photos", "Fotos"));
                         clicked
                     })
                     .inner;
@@ -295,7 +352,11 @@ impl Session {
                                     &label,
                                 )
                             });
-                            response.clone().on_hover_text(label);
+                            if response.hover_pos().is_some_and(|pos| badge.contains(pos)) {
+                                response.clone().on_hover_text(status.label(language));
+                            } else {
+                                response.clone().on_hover_text(label);
+                            }
                         }
                         painter.text(
                             number_center,
@@ -306,6 +367,9 @@ impl Session {
                         );
                         if response.clicked() && !current {
                             selected = Some(index);
+                        }
+                        if response.clicked_by(egui::PointerButton::Primary) {
+                            response.surrender_focus();
                         }
                         if controls && let Some(chosen) = self.photo_menu(&response, PhotoId(index))
                         {

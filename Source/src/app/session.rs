@@ -4,6 +4,7 @@ mod histogram;
 mod metadata;
 mod preview;
 mod review;
+mod search;
 
 #[cfg(test)]
 mod tests;
@@ -20,7 +21,7 @@ use eframe::egui;
 use crate::browse::Key;
 use crate::cache::Cache;
 use crate::catalog::{Kind, Pairing, PhotoId, PhotoMode, SourceFile};
-use crate::import::{Decision, Folder, Job, Review, ReviewWrite};
+use crate::import::{Decision, Folder, Job, Review, ReviewLayout, ReviewWrite};
 use crate::language::Language;
 use crate::preview::FitHistogram;
 use crate::source::FileIdentity;
@@ -56,7 +57,8 @@ struct FileFilter {
     kind: Kind,
     indices: Vec<usize>,
     viewed_count: usize,
-    decided_count: usize,
+    kept_count: usize,
+    skipped_count: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -88,6 +90,14 @@ pub(super) struct Session {
     records: Vec<Pairing>,
     photo_mode_override: Option<PhotoMode>,
     file_filter: Option<FileFilter>,
+    open_indices: Option<Vec<usize>>,
+    metadata_open: bool,
+    filmstrip_open: bool,
+    source_grid: bool,
+    center_grid: bool,
+    layout_dirty: bool,
+    search_open: bool,
+    search_query: String,
     current: Option<PhotoId>,
     choices: HashMap<PhotoId, Members>,
     preview_revision: u64,
@@ -119,10 +129,11 @@ pub(super) struct Session {
     prefetch_inputs: Option<PrefetchInputs>,
     nearby_fits: [Option<Key>; 3],
     skipped: HashSet<PhotoId>,
+    skip_history: Vec<String>,
     accepted: HashMap<PhotoId, String>,
     saving: Option<(u64, PhotoId)>,
     pending_choice: Option<(PhotoId, Members)>,
-    decision: Option<(u64, PhotoId, Decision)>,
+    decision: Option<(u64, PhotoId, Decision, Option<isize>)>,
     saved_session: Option<String>,
     photo_keys: Vec<String>,
     photos: HashMap<String, PhotoId>,
@@ -154,6 +165,14 @@ impl Session {
             records: Vec::new(),
             photo_mode_override: None,
             file_filter: None,
+            open_indices: None,
+            metadata_open: true,
+            filmstrip_open: true,
+            source_grid: false,
+            center_grid: false,
+            layout_dirty: false,
+            search_open: false,
+            search_query: String::new(),
             current: None,
             choices: HashMap::new(),
             preview_revision: 0,
@@ -185,6 +204,7 @@ impl Session {
             prefetch_inputs: None,
             nearby_fits: [None, None, None],
             skipped: HashSet::new(),
+            skip_history: Vec::new(),
             accepted: HashMap::new(),
             saving: None,
             pending_choice: None,
@@ -222,6 +242,13 @@ impl Session {
         session.catalog_dirty = scanning;
         session.scanning = scanning;
         session.viewed = review.viewed;
+        session.skip_history = review.skip_history;
+        session.metadata_open = review.layout.metadata_open;
+        session.filmstrip_open = review.layout.filmstrip_open;
+        session.reverse_order = review.layout.reverse_order;
+        session.direction = if session.reverse_order { -1 } else { 1 };
+        session.source_grid = review.layout.grid;
+        session.center_grid = session.source_grid;
         for record in review.records {
             let key = record.review_key();
             let id = PhotoId(session.records.len());
@@ -247,8 +274,13 @@ impl Session {
             .as_ref()
             .and_then(|key| session.photos.get(key).copied())
             .or_else(|| (!session.records.is_empty()).then_some(PhotoId(0)));
-        session.scroll_to = session.current.map(|id| id.0);
+        if review.layout.open_only {
+            session.open_indices = Some(Vec::new());
+            session.refresh_open_indices();
+        }
         session.update_photo_mode();
+        session.ensure_visible_selection();
+        session.scroll_to = session.current.map(|id| id.0);
         session
     }
 
@@ -296,11 +328,14 @@ impl Session {
             kind,
             indices: Vec::new(),
             viewed_count: 0,
-            decided_count: 0,
+            kept_count: 0,
+            skipped_count: 0,
         });
         self.rebuild_filtered_indices();
+        self.refresh_open_indices();
         self.ensure_visible_selection();
         self.scroll_to = self.current.map(|id| id.0);
+        self.center_grid = true;
         self.pending_choice = None;
         self.import_key = None;
         self.inspected_selection = None;
@@ -326,18 +361,21 @@ impl Session {
                 .filter_map(|&index| self.photo_keys.get(index))
                 .filter(|key| self.viewed.contains(*key))
                 .count();
-            filter.decided_count = self
+            filter.skipped_count = self
                 .skipped
                 .iter()
-                .chain(self.accepted.keys())
+                .filter(|id| self.records[id.0].has_kind(filter.kind))
+                .count();
+            filter.kept_count = self
+                .accepted
+                .keys()
                 .filter(|id| self.records[id.0].has_kind(filter.kind))
                 .count();
         }
     }
 
     fn ensure_visible_selection(&mut self) {
-        if let Some(filter) = &self.file_filter {
-            let indices = &filter.indices;
+        if let Some(indices) = self.visible_indices() {
             let previous = self.current.map_or(0, |id| id.0);
             let position = indices.partition_point(|&index| index < previous);
             self.current = indices
@@ -350,28 +388,93 @@ impl Session {
         }
     }
 
+    fn visible_indices(&self) -> Option<&[usize]> {
+        self.open_indices.as_deref().or_else(|| {
+            self.file_filter
+                .as_ref()
+                .map(|filter| filter.indices.as_slice())
+        })
+    }
+
+    fn is_decided(&self, photo: PhotoId) -> bool {
+        self.skipped.contains(&photo) || self.accepted.contains_key(&photo)
+    }
+
+    fn matches_open_filter(&self, photo: PhotoId) -> bool {
+        !self.is_decided(photo)
+            && self
+                .filtered_kind()
+                .is_none_or(|kind| self.records[photo.0].has_kind(kind))
+    }
+
+    fn refresh_open_indices(&mut self) {
+        if self.open_indices.is_some() {
+            self.open_indices = Some(
+                (0..self.records.len())
+                    .filter(|&index| self.matches_open_filter(PhotoId(index)))
+                    .collect(),
+            );
+        }
+    }
+
+    fn update_open_index(&mut self, photo: PhotoId) {
+        if self.open_indices.is_none() {
+            return;
+        }
+        let include = self.matches_open_filter(photo);
+        let indices = self.open_indices.as_mut().unwrap();
+        match (indices.binary_search(&photo.0), include) {
+            (Ok(position), false) => {
+                indices.remove(position);
+            }
+            (Err(position), true) => indices.insert(position, photo.0),
+            _ => {}
+        }
+    }
+
+    fn toggle_open_filter(&mut self) {
+        if self.open_indices.is_some() {
+            self.open_indices = None;
+        } else {
+            self.open_indices = Some(Vec::new());
+            self.refresh_open_indices();
+        }
+        let previous = self.current;
+        self.ensure_visible_selection();
+        self.scroll_to = self.current.map(|id| id.0);
+        self.center_grid = true;
+        self.layout_changed();
+        if self.current != previous {
+            self.invalidate_preview(false);
+        }
+    }
+
     pub(super) fn checking_photo_mode(&self) -> bool {
         // Defer review decisions until the automatic mode knows which originals to import.
         !self.gallery && self.photo_mode_override.is_none() && self.scanning
     }
 
     fn visible_count(&self) -> usize {
+        self.visible_indices()
+            .map_or(self.records.len(), <[usize]>::len)
+    }
+
+    fn format_count(&self) -> usize {
         self.file_filter
             .as_ref()
             .map_or(self.records.len(), |filter| filter.indices.len())
     }
 
     fn visible_position(&self, index: usize) -> Option<usize> {
-        match &self.file_filter {
-            Some(filter) => filter.indices.binary_search(&index).ok(),
+        match self.visible_indices() {
+            Some(indices) => indices.binary_search(&index).ok(),
             None => (index < self.records.len()).then_some(index),
         }
     }
 
     fn visible_index(&self, position: usize) -> usize {
-        self.file_filter
-            .as_ref()
-            .map_or(position, |filter| filter.indices[position])
+        self.visible_indices()
+            .map_or(position, |indices| indices[position])
     }
 
     fn visible_viewed_count(&self) -> usize {
@@ -380,22 +483,25 @@ impl Session {
             .map_or(self.viewed_count, |filter| filter.viewed_count)
     }
 
-    fn visible_decided_count(&self) -> usize {
+    fn decision_counts(&self) -> (usize, usize) {
         self.file_filter.as_ref().map_or_else(
-            || self.skipped.len() + self.accepted.len(),
-            |filter| filter.decided_count,
+            || (self.accepted.len(), self.skipped.len()),
+            |filter| (filter.kept_count, filter.skipped_count),
         )
     }
 
-    fn decided_in_filter(&mut self, photo: PhotoId, added: bool) {
+    fn update_decision_counts(&mut self, photo: PhotoId, kept: isize, skipped: isize) {
         if let Some(filter) = &mut self.file_filter
             && self.records[photo.0].has_kind(filter.kind)
         {
-            if added {
-                filter.decided_count += 1;
-            } else {
-                filter.decided_count -= 1;
-            }
+            filter.kept_count = filter
+                .kept_count
+                .checked_add_signed(kept)
+                .expect("kept count");
+            filter.skipped_count = filter
+                .skipped_count
+                .checked_add_signed(skipped)
+                .expect("skipped count");
         }
     }
 
@@ -526,7 +632,12 @@ impl Session {
                     let was_skipped = self.skipped.remove(&id);
                     let was_accepted = self.accepted.remove(&id).is_some();
                     if was_skipped || was_accepted {
-                        self.decided_in_filter(id, false);
+                        self.update_decision_counts(
+                            id,
+                            -(was_accepted as isize),
+                            -(was_skipped as isize),
+                        );
+                        self.skip_history.retain(|entry| entry != &key);
                     }
                     if self.viewed.remove(&key) {
                         self.viewed_count -= 1;
@@ -537,6 +648,7 @@ impl Session {
                         self.records[id.0].has_kind(kind) != record.has_kind(kind)
                     });
                     self.records[id.0] = record.clone();
+                    self.update_open_index(id);
                     self.update_preview_version(id);
                     self.preview_revision += 1;
                     if self
@@ -556,6 +668,7 @@ impl Session {
                     self.viewed_count += usize::from(self.viewed.contains(&key));
                     self.photo_keys.push(key);
                     self.records.push(record.clone());
+                    self.update_open_index(id);
                     self.preview_versions.push(None);
                     self.update_preview_version(id);
                 }
@@ -624,6 +737,7 @@ impl Session {
         self.photos.clear();
         self.version_counts.clear();
         self.viewed.retain(|key| seen.contains(key));
+        self.skip_history.retain(|key| seen.contains(key));
         self.pending_views.retain(|key| seen.contains(key));
         for (index, ((key, record), version)) in std::mem::take(&mut self.photo_keys)
             .into_iter()
@@ -665,6 +779,7 @@ impl Session {
             .filter(|key| self.viewed.contains(*key))
             .count();
         self.rebuild_filtered_indices();
+        self.refresh_open_indices();
         if let Some(current) = self.current {
             self.current = remap(current);
             if self.current.is_none() {
@@ -681,6 +796,13 @@ impl Session {
     fn schedule_progress(&mut self) {
         self.progress_due
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(280));
+    }
+
+    fn layout_changed(&mut self) {
+        if self.saved_session.is_some() {
+            self.layout_dirty = true;
+            self.schedule_progress();
+        }
     }
 
     fn mark_viewed(&mut self, photo: PhotoId) -> Option<String> {
@@ -721,6 +843,13 @@ impl Session {
         }
         let session = self.saved_session.clone()?;
         self.progress_due = None;
+        let layout = std::mem::take(&mut self.layout_dirty).then(|| ReviewLayout {
+            open_only: self.open_indices.is_some(),
+            reverse_order: self.reverse_order,
+            metadata_open: self.metadata_open,
+            filmstrip_open: self.filmstrip_open,
+            grid: self.source_grid,
+        });
         Some(ReviewWrite::ReviewProgress {
             session,
             cursor: self
@@ -728,6 +857,7 @@ impl Session {
                 .and_then(|photo| self.photo_keys.get(photo.0))
                 .cloned(),
             viewed: std::mem::take(&mut self.pending_views),
+            layout,
         })
     }
 
@@ -738,12 +868,16 @@ impl Session {
     pub(super) fn decision_command(
         &mut self,
         token: u64,
-        skip: bool,
+        skip: Option<isize>,
     ) -> Option<crate::import::Command> {
         let id = self.current?;
-        let decision = if skip && self.checking_photo_mode() {
+        if self.is_saving() || self.catalog_pending() {
             return None;
-        } else if skip {
+        }
+        let decision = if skip.is_some() {
+            if self.checking_photo_mode() || self.accepted.contains_key(&id) {
+                return None;
+            }
             Decision::Skip
         } else {
             let (photo, choice) = self.pending_choice.take()?;
@@ -752,35 +886,74 @@ impl Session {
             }
             Decision::Choose(self.files_for_choice(id, choice))
         };
+        self.queue_decision(token, id, decision, skip)
+    }
+
+    fn latest_skip(&self) -> Option<PhotoId> {
+        self.skip_history.iter().rev().find_map(|key| {
+            let photo = *self.photos.get(key)?;
+            (self.skipped.contains(&photo)
+                && self
+                    .filtered_kind()
+                    .is_none_or(|kind| self.records[photo.0].has_kind(kind)))
+            .then_some(photo)
+        })
+    }
+
+    pub(super) fn undo_skip_command(&mut self, token: u64) -> Option<crate::import::Command> {
+        if self.is_saving() || self.catalog_pending() {
+            return None;
+        }
+        self.queue_decision(token, self.latest_skip()?, Decision::Unskip, None)
+    }
+
+    fn queue_decision(
+        &mut self,
+        token: u64,
+        id: PhotoId,
+        decision: Decision,
+        skip: Option<isize>,
+    ) -> Option<crate::import::Command> {
         let command = crate::import::Command::Decide {
             token,
             session: self.saved_session.clone()?,
             photo: self.photo_keys.get(id.0)?.clone(),
             decision: decision.clone(),
         };
-        self.decision = Some((token, id, decision));
+        self.decision = Some((token, id, decision, skip));
         Some(command)
     }
 
     pub(super) fn finish_decision(&mut self, token: u64, success: bool) {
-        let Some((pending, _, _)) = &self.decision else {
+        let Some((pending, ..)) = &self.decision else {
             return;
         };
         if *pending != token {
             return;
         }
-        let (_, photo, decision) = self.decision.take().unwrap();
+        let (_, photo, decision, skip) = self.decision.take().unwrap();
         if !success {
             return;
         }
         match decision {
             Decision::Skip => {
                 if self.skipped.insert(photo) {
-                    self.decided_in_filter(photo, true);
+                    self.update_decision_counts(photo, 0, 1);
+                    if let Some(key) = self.photo_keys.get(photo.0) {
+                        self.skip_history.push(key.clone());
+                    }
                 }
                 let _ = self.mark_viewed(photo);
-                if self.current == Some(photo) {
-                    self.select(1);
+                self.advance_after_decision(photo, skip.unwrap_or(1));
+            }
+            Decision::Unskip => {
+                if self.skipped.remove(&photo) {
+                    self.update_decision_counts(photo, 0, -1);
+                    let key = &self.photo_keys[photo.0];
+                    self.skip_history.retain(|entry| entry != key);
+                    self.update_open_index(photo);
+                    self.go_to(photo.0);
+                    self.center_grid = true;
                 }
             }
             Decision::Choose(files) => {
@@ -818,7 +991,9 @@ impl Session {
         };
         if self.accepted.get(&photo) == Some(&job.id) {
             self.accepted.remove(&photo);
-            self.decided_in_filter(photo, false);
+            self.update_decision_counts(photo, -1, 0);
+            self.update_open_index(photo);
+            self.ensure_visible_selection();
         }
         if show_photo && !self.is_saving() && self.current != Some(photo) {
             self.go_to(photo.0);
@@ -887,18 +1062,38 @@ impl Session {
             .map(|position| self.strip_position(position))
     }
 
+    fn neighbor(&self, offset: isize) -> Option<usize> {
+        let row = self.filmstrip_row(self.current?.0)?;
+        let next = row.checked_add_signed(offset)?;
+        (next != row && next < self.visible_count()).then(|| self.filmstrip_index(next))
+    }
+
     fn select(&mut self, offset: isize) {
-        if let Some(row) = self.current.and_then(|id| self.filmstrip_row(id.0)) {
-            let next_row = row
-                .saturating_add_signed(offset)
-                .min(self.visible_count() - 1);
-            if row != next_row {
-                self.go_to(self.filmstrip_index(next_row));
-            }
+        if let Some(next) = self.neighbor(offset) {
+            self.go_to(next);
         }
     }
 
-    fn go_to(&mut self, index: usize) {
+    fn advance_after_decision(&mut self, photo: PhotoId, offset: isize) {
+        let current = self.current == Some(photo);
+        if current {
+            let next = self.neighbor(offset).or_else(|| {
+                self.open_indices.as_ref()?;
+                self.neighbor(-offset)
+            });
+            if let Some(next) = next {
+                self.go_to(next);
+                self.center_grid = true;
+            } else if self.open_indices.is_some() {
+                self.current = None;
+                self.scroll_to = None;
+                self.invalidate_preview(false);
+            }
+        }
+        self.update_open_index(photo);
+    }
+
+    pub(in crate::app) fn go_to(&mut self, index: usize) {
         let Some(position) = self.visible_position(index) else {
             return;
         };
@@ -1040,13 +1235,13 @@ impl Session {
         if let Some(job) = job {
             let newly_accepted = self.accepted.insert(photo, job).is_none();
             let was_skipped = self.skipped.remove(&photo);
-            if newly_accepted && !was_skipped {
-                self.decided_in_filter(photo, true);
+            self.update_decision_counts(photo, newly_accepted as isize, -(was_skipped as isize));
+            if was_skipped {
+                let key = &self.photo_keys[photo.0];
+                self.skip_history.retain(|entry| entry != key);
             }
             let _ = self.mark_viewed(photo);
-            if self.current == Some(photo) {
-                self.select(1);
-            }
+            self.advance_after_decision(photo, 1);
         }
     }
 }

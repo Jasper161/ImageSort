@@ -889,6 +889,7 @@ fn offline_review_keeps_choices_and_intents_across_reconnect_and_restart() {
             session: session.clone(),
             cursor: Some(group.clone()),
             viewed: vec![preview_key.clone(), preview_key.clone()],
+            layout: None,
         }), ack)).unwrap();
         assert!(saved.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
         commands.send(Command::Decide {
@@ -1134,7 +1135,9 @@ fn completed_rescan_drops_missing_catalog_rows_and_keeps_the_stable_cursor() {
     journal
         .catalog(&session, &[old, current.clone()], true, None)
         .unwrap();
-    journal.progress(&session, Some(&cursor), &[]).unwrap();
+    journal
+        .progress(&session, Some(&cursor), &[], None)
+        .unwrap();
     journal
         .decision(&session, &cursor, super::Decision::Skip)
         .unwrap();
@@ -1175,6 +1178,7 @@ fn progress_write_acknowledges_transaction_failure_then_success_on_retry() {
             session: folder.session_key(),
             cursor: Some(photo.clone()),
             viewed: vec![photo.clone()],
+            layout: None,
         });
         let save = || {
             let (ack, saved) = bounded(1);
@@ -1190,6 +1194,62 @@ fn progress_write_acknowledges_transaction_failure_then_success_on_retry() {
     let review = fixture.open().open_review(&folder).unwrap();
     assert_eq!(review.cursor, Some(photo.clone()));
     assert!(review.viewed.contains(&photo));
+}
+
+#[test]
+fn review_layout_and_latest_skip_survive_reopening_the_journal() {
+    use super::{Decision, ReviewLayout};
+    use crate::catalog::Pairing;
+
+    let fixture = Fixture::new();
+    let first = fixture.file("first.jpg", b"first");
+    let second = fixture.file("second.jpg", b"second");
+    let folder = Folder::read(&fixture.source).unwrap();
+    let key = folder.session_key();
+    let first_id = first.review_key();
+    let second_id = second.review_key();
+    let mut journal = fixture.open();
+    let initial = journal.open_review(&folder).unwrap();
+    assert!(initial.layout.metadata_open && initial.layout.filmstrip_open);
+    journal
+        .catalog(
+            &key,
+            &[Pairing::JpegOnly(first), Pairing::JpegOnly(second)],
+            true,
+            None,
+        )
+        .unwrap();
+    journal
+        .progress(
+            &key,
+            Some(&second_id),
+            &[],
+            Some(ReviewLayout {
+                open_only: true,
+                reverse_order: true,
+                metadata_open: false,
+                filmstrip_open: false,
+                grid: true,
+            }),
+        )
+        .unwrap();
+    for photo in [&first_id, &second_id, &first_id] {
+        journal.decision(&key, photo, Decision::Skip).unwrap();
+    }
+    drop(journal);
+
+    let mut journal = fixture.open();
+    let review = journal.open_review(&folder).unwrap();
+    assert!(review.layout.open_only && review.layout.reverse_order && review.layout.grid);
+    assert!(!review.layout.metadata_open && !review.layout.filmstrip_open);
+    assert_eq!(review.skip_history, [first_id.clone(), second_id.clone()]);
+    journal
+        .decision(&key, review.skip_history.last().unwrap(), Decision::Unskip)
+        .unwrap();
+    let review = journal.open_review(&folder).unwrap();
+    assert_eq!(review.skip_history, [first_id.clone()]);
+    assert_eq!(review.skipped, [first_id].into());
+    assert!(review.viewed.contains(&second_id));
 }
 
 #[test]
@@ -1225,6 +1285,7 @@ fn a_replaced_photo_has_no_old_review_state_but_keeps_its_import_history() {
             &session,
             Some(&photo),
             &[photo.clone(), skipped_photo.clone()],
+            None,
         )
         .unwrap();
     journal.catalog(&session, &records, true, None).unwrap();

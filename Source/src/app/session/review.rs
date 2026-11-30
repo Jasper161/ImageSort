@@ -18,7 +18,10 @@ struct ReviewActions {
     accept: bool,
     skip: bool,
     undo: bool,
+    undo_skip: bool,
     offset: isize,
+    keyboard_navigation: bool,
+    toggle_open: bool,
     repeated_arrow: Option<egui::Key>,
     fit: bool,
     native: bool,
@@ -27,8 +30,9 @@ struct ReviewActions {
 
 pub(in crate::app) enum ReviewAction {
     Keep,
-    Skip,
+    Skip(isize),
     Undo(String),
+    UndoSkip,
     Choose,
     File(PhotoAction, OriginalFile),
 }
@@ -39,6 +43,7 @@ struct ReviewControls {
     can_skip: bool,
     can_undo: bool,
     saving: bool,
+    can_undo_skip: bool,
     status: Option<&'static str>,
 }
 
@@ -51,12 +56,17 @@ impl Session {
         status: Option<&'static str>,
         undo_job: Option<&str>,
     ) -> Option<ReviewAction> {
+        let controls_enabled = controls_enabled && (self.gallery || !self.search_open);
         let mut actions = self.keyboard_actions(ctx, controls_enabled);
         let reviewed = status.is_some();
         let saving = self.is_saving();
         let controls = ReviewControls {
             enabled: controls_enabled,
             can_undo: controls_enabled && undo_job.is_some() && !saving,
+            can_undo_skip: controls_enabled
+                && !self.catalog_pending()
+                && !saving
+                && self.latest_skip().is_some(),
             can_skip: controls_enabled
                 && self.saved_session.is_some()
                 && !self.catalog_pending()
@@ -77,8 +87,32 @@ impl Session {
         };
         actions.accept &= controls.can_accept;
         actions.skip &= controls.can_skip && !actions.accept;
-        self.show_toolbar(ctx, controls, &mut actions);
+        self.show_toolbar(ctx, &controls, &mut actions);
         actions.skip &= !actions.accept;
+        actions.undo_skip &= controls.can_undo_skip;
+        if actions.toggle_open {
+            self.toggle_open_filter();
+            ctx.request_repaint();
+        }
+
+        let skip_offset = if actions.skip {
+            Some(1)
+        } else if actions.keyboard_navigation && self.saved_session.is_some() {
+            let offset = actions.offset;
+            let undecided = !reviewed && self.current.is_some_and(|photo| !self.is_decided(photo));
+            if saving || undecided {
+                actions.offset = 0;
+            }
+            (offset != 0
+                && undecided
+                && controls.can_skip
+                && !actions.accept
+                && !actions.undo
+                && !actions.undo_skip)
+                .then_some(offset)
+        } else {
+            None
+        };
 
         let repeating = self.apply_navigation(ctx, controls_enabled, &actions);
         if actions.fit {
@@ -86,27 +120,58 @@ impl Session {
         } else if actions.native {
             self.viewer.native();
         }
-        let controls_enabled =
-            controls_enabled && !actions.accept && !actions.skip && !actions.undo;
-        let filmstrip_action = (self.visible_count() > 0)
-            .then(|| self.filmstrip(ctx, controls_enabled))
-            .flatten();
-        self.poll_preview(ctx);
-        self.show_metadata(ctx, controls_enabled);
-        let viewer_action = self.show_viewport(ctx, controls_enabled, repeating, actions.zoom);
+        let controls_enabled = controls_enabled
+            && !actions.accept
+            && skip_offset.is_none()
+            && !actions.undo
+            && !actions.undo_skip;
+        let view_action = if self.source_grid {
+            let center = std::mem::take(&mut self.center_grid);
+            let (open, action) = self.show_gallery_grid(ctx, controls_enabled, center);
+            if open {
+                self.toggle_source_grid(ctx);
+            }
+            action
+        } else {
+            let filmstrip_action = (self.visible_count() > 0)
+                .then(|| self.filmstrip(ctx, controls_enabled))
+                .flatten();
+            self.poll_preview(ctx);
+            self.show_metadata(ctx, controls_enabled);
+            self.show_viewport(ctx, controls_enabled, repeating, actions.zoom)
+                .or(filmstrip_action)
+        };
         if actions.undo
             && let Some(id) = undo_job
         {
             Some(ReviewAction::Undo(id.to_owned()))
+        } else if actions.undo_skip {
+            Some(ReviewAction::UndoSkip)
         } else if actions.accept {
             Some(ReviewAction::Keep)
-        } else if actions.skip {
-            Some(ReviewAction::Skip)
+        } else if let Some(offset) = skip_offset {
+            Some(ReviewAction::Skip(offset))
         } else if self.pending_choice.is_some() {
             Some(ReviewAction::Choose)
         } else {
-            viewer_action.or(filmstrip_action)
+            view_action
         }
+    }
+
+    pub(in crate::app) fn show_grid_toggle(&mut self, ui: &mut egui::Ui, controls: bool) {
+        let enabled = controls && (self.source_grid || self.format_count() > 0);
+        if chrome::grid_toggle(ui, enabled, self.source_grid) {
+            self.toggle_source_grid(ui.ctx());
+        }
+    }
+
+    fn toggle_source_grid(&mut self, ctx: &egui::Context) {
+        self.source_grid = !self.source_grid;
+        self.center_grid = self.source_grid;
+        self.scroll_to = self.current.map(|photo| photo.0);
+        self.invalidate_preview(false);
+        self.layout_changed();
+        ctx.request_repaint();
     }
 
     pub(super) fn photo_menu(
@@ -182,19 +247,34 @@ impl Session {
         let mut actions = ReviewActions::default();
         if controls_enabled
             && !egui::Popup::is_any_open(ctx)
-            && ctx.memory(|memory| memory.focused().is_none())
+            && (self.gallery || !self.search_active(ctx))
         {
+            let unfocused = ctx.memory(|memory| memory.focused().is_none());
             ctx.input_mut(|input| {
-                let left = input.key_pressed(egui::Key::ArrowLeft);
-                let right = input.key_pressed(egui::Key::ArrowRight);
-                actions.offset = right as isize - left as isize;
-                if actions.offset != 0 {
-                    let arrow = if left { egui::Key::ArrowLeft } else { egui::Key::ArrowRight };
-                    if input.events.iter().any(|event| {
-                        matches!(event, egui::Event::Key { key, pressed: true, repeat: true, .. } if *key == arrow)
-                    }) {
-                        actions.repeated_arrow = Some(arrow);
+                if !self.gallery {
+                    actions.undo_skip = input.events.iter().any(|event| matches!(
+                        event, egui::Event::Key { key: egui::Key::Z, pressed: true, repeat: false, modifiers, .. }
+                        if modifiers.command && !modifiers.shift && !modifiers.alt
+                    ));
+                    if actions.undo_skip {
+                        input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
                     }
+                }
+                if self.source_grid || !unfocused || actions.undo_skip {
+                    return;
+                }
+                for event in &input.events {
+                    let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { continue };
+                    if *modifiers != egui::Modifiers::NONE && *modifiers != egui::Modifiers::SHIFT {
+                        continue;
+                    }
+                    actions.offset = match key {
+                        egui::Key::ArrowLeft => -1,
+                        egui::Key::ArrowRight => 1,
+                        _ => continue,
+                    };
+                    actions.keyboard_navigation = *modifiers == egui::Modifiers::NONE;
+                    actions.repeated_arrow = repeat.then_some(*key);
                 }
                 if self.current.is_some() {
                     for event in &input.events {
@@ -224,7 +304,7 @@ impl Session {
     fn show_toolbar(
         &self,
         ctx: &egui::Context,
-        controls: ReviewControls,
+        controls: &ReviewControls,
         actions: &mut ReviewActions,
     ) {
         let colors = chrome::palette(ctx);
@@ -252,6 +332,9 @@ impl Session {
                 let view =
                     Rect::from_min_max(row.min, egui::pos2(navigation.left() - gap, row.bottom()));
                 chrome::slot(ui, "view", view, |ui| {
+                    if self.source_grid {
+                        return;
+                    }
                     if compact {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         ui.spacing_mut().button_padding.x = 7.0;
@@ -324,14 +407,12 @@ impl Session {
                             language.text("Previous", "Zurück")
                         },
                         nav_button_width,
-                        language.text(
-                            "Previous photo (Left Arrow)",
-                            "Vorheriges Foto (Pfeil links)",
-                        ),
+                        language.text("Previous photo", "Vorheriges Foto"),
                     )
                     .clicked()
                     {
                         actions.offset = -1;
+                        actions.keyboard_navigation = false;
                         actions.repeated_arrow = None;
                     }
                     let position = index.map_or_else(
@@ -362,11 +443,12 @@ impl Session {
                             language.text("Next", "Weiter")
                         },
                         nav_button_width,
-                        language.text("Next photo (Right Arrow)", "Nächstes Foto (Pfeil rechts)"),
+                        language.text("Next photo", "Nächstes Foto"),
                     )
                     .clicked()
                     {
                         actions.offset = 1;
+                        actions.keyboard_navigation = false;
                         actions.repeated_arrow = None;
                     }
                 });
@@ -424,11 +506,16 @@ impl Session {
                     });
                 }
 
-                self.show_review_status(ui, controls);
+                self.show_review_status(ui, controls, actions);
             });
     }
 
-    fn show_review_status(&self, ui: &mut egui::Ui, controls: ReviewControls) {
+    fn show_review_status(
+        &self,
+        ui: &mut egui::Ui,
+        controls: &ReviewControls,
+        actions: &mut ReviewActions,
+    ) {
         let colors = chrome::palette(ui.ctx());
         let language = Language::current(ui.ctx());
         let status = if controls.saving {
@@ -444,32 +531,83 @@ impl Session {
             None
         };
         ui.horizontal_wrapped(|ui| {
-            let total = self.visible_count();
+            let total = self.format_count();
+            let (kept, skipped) = self.decision_counts();
+            let decided = kept + skipped;
             if self.saved_session.is_some() && total != 0 {
                 let viewed = self.visible_viewed_count();
-                let fraction = viewed as f32 / total as f32;
-                let percent = viewed * 100 / total;
+                let fraction = decided as f32 / total as f32;
+                let percent = decided.saturating_mul(100) / total;
                 let progress = match language {
-                    Language::English => format!("{percent}% viewed"),
-                    Language::German => format!("{percent} % angeschaut"),
+                    Language::English => format!("{percent}%"),
+                    Language::German => format!("{percent} %"),
                 };
                 let hint = match language {
-                    Language::English => format!("{viewed} of {total} visible photos"),
+                    Language::English => format!("{viewed} of {total} photos viewed"),
                     Language::German => {
-                        format!("{viewed} von {total} sichtbaren Bildern")
+                        format!("{viewed} von {total} Fotos angesehen")
                     }
                 };
                 ui.add(
                     egui::ProgressBar::new(fraction)
-                        .desired_width(160.0)
+                        .desired_width(94.0)
                         .text(progress),
                 )
                 .on_hover_text(hint);
+                ui.weak(match language {
+                    Language::English => format!("{decided} of {total} decided · {kept} kept · {skipped} skipped"),
+                    Language::German => format!("{decided} von {total} entschieden · {kept} behalten · {skipped} übersprungen"),
+                });
             }
             if !self.gallery {
-                let unreviewed = total.saturating_sub(self.visible_decided_count());
-                let undecided = language.text("undecided", "ohne Entscheidung");
-                ui.weak(format!("{unreviewed} {undecided}"));
+                let open_only = self.open_indices.is_some();
+                let (label, count, hint) = if open_only {
+                    (
+                        language.text("All photos", "Alle Fotos"),
+                        total,
+                        language.text(
+                            "Show all photos in this format mode",
+                            "Alle Fotos in diesem Formatmodus anzeigen",
+                        ),
+                    )
+                } else {
+                    (
+                        language.text("Open only", "Noch offen"),
+                        total.saturating_sub(decided),
+                        language.text(
+                            "Show only photos without a decision",
+                            "Nur Fotos ohne Entscheidung anzeigen",
+                        ),
+                    )
+                };
+                let filter = chrome::button(
+                    ui,
+                    controls.enabled && !controls.saving && total > 0,
+                    ButtonKind::Toggle(open_only),
+                    &format!("{label} · {count}"),
+                    0.0,
+                    hint,
+                );
+                if filter.clicked() {
+                    actions.toggle_open = true;
+                    if filter.clicked_by(egui::PointerButton::Primary) {
+                        filter.surrender_focus();
+                    }
+                }
+                let undo_skip = chrome::button(
+                    ui,
+                    controls.can_undo_skip,
+                    ButtonKind::Secondary,
+                    language.text("Undo skip", "Überspringen rückgängig"),
+                    0.0,
+                    language.text("Undo the last skip (Ctrl+Z)", "Letztes Überspringen rückgängig machen (Strg+Z)"),
+                );
+                if undo_skip.clicked() {
+                    actions.undo_skip = true;
+                    if undo_skip.clicked_by(egui::PointerButton::Primary) {
+                        undo_skip.surrender_focus();
+                    }
+                }
                 if let Some(kind) = self.filtered_kind() {
                     ui.weak(match kind {
                         Kind::Jpeg => language.text("JPEG only", "Nur JPEG"),
@@ -548,9 +686,12 @@ impl Session {
         controls_enabled: bool,
         actions: &ReviewActions,
     ) -> bool {
-        if !actions.accept && !actions.skip {
+        if !actions.accept && !actions.skip && !actions.undo_skip {
             let previous = self.current;
             self.select(actions.offset);
+            if self.source_grid && self.current != previous {
+                self.center_grid = true;
+            }
             if self.current != previous
                 && let Some(arrow) = actions.repeated_arrow
             {
@@ -719,6 +860,9 @@ impl Session {
                 "Keine importierten Fotos in diesem Ordner verfügbar.",
             ),
             None if self.scanning => language.text("Scanning for photos…", "Fotos werden gesucht…"),
+            None if self.open_indices.is_some() && self.format_count() > 0 => {
+                language.text("No open photos", "Keine offenen Fotos")
+            }
             None if self.warning_count > 0 => language.text(
                 "No photos found. Check scan warnings below.",
                 "Keine Fotos gefunden. Prüfe die Scan-Warnungen unten.",

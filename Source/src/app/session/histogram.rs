@@ -50,7 +50,6 @@ impl HistogramOverlay {
         enabled: bool,
     ) -> Option<Rect> {
         const MARGIN: f32 = 8.0;
-        const TOGGLE: f32 = 24.0;
         if viewport.width() < 96.0 || viewport.height() < 140.0 {
             return None;
         }
@@ -91,24 +90,7 @@ impl HistogramOverlay {
             } else {
                 language.text("Expand histogram", "Histogramm ausklappen")
             };
-            let toggle = ui.put(
-                Rect::from_min_size(bounds.min + vec2(4.0, 4.0), Vec2::splat(TOGGLE)),
-                egui::Button::new("").small().frame_when_inactive(false),
-            );
-            toggle
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, hint));
-            let center = toggle.rect.center();
-            let direction = if open { 1.0 } else { -1.0 };
-            let arrow_color = if enabled { colors.text } else { colors.muted };
-            painter.add(egui::Shape::line(
-                vec![
-                    center + vec2(-2.0 * direction, -4.0),
-                    center + vec2(2.0 * direction, 0.0),
-                    center + vec2(-2.0 * direction, 4.0),
-                ],
-                Stroke::new(1.6_f32, arrow_color),
-            ));
-            if toggle.on_hover_text(hint).clicked() {
+            if chrome::collapse_toggle(ui, bounds.min + vec2(4.0, 4.0), open, hint).clicked() {
                 self.open = !open;
                 ui.ctx().request_repaint();
             }

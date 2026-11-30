@@ -276,6 +276,17 @@ fn imported_grid_loads_thumbnails_and_opens_the_selected_photo_on_double_click()
     session.leave_gallery_photo();
     assert!(!frame(&mut session, vec![]).0);
     assert_eq!(session.current(), Some(PhotoId(1)));
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert!(!frame(&mut session, vec![key(egui::Key::ArrowRight)]).0);
+    assert_eq!(session.current(), Some(PhotoId(2)));
+    assert!(frame(&mut session, vec![key(egui::Key::Enter)]).0);
+    assert_eq!(session.current(), Some(PhotoId(2)));
 }
 
 #[test]
@@ -310,9 +321,11 @@ fn restart_offline_displays_a_versioned_snapshot_and_rejects_corrupt_pixels() {
         viewed: Default::default(),
         records: vec![record],
         skipped: Default::default(),
+        skip_history: Vec::new(),
         choices: Default::default(),
         accepted: Default::default(),
         complete: true,
+        layout: ReviewLayout::default(),
     };
     {
         let cache = DiskCache::start(cache_dir.clone()).unwrap();
@@ -678,14 +691,15 @@ fn metadata_sidebar_keeps_viewport_fixed_when_values_arrive() {
         identity: FileIdentity(1, 2),
     }));
     session.current = Some(PhotoId(0));
-    let viewport = |session: &mut Session| {
+    let frame = |session: &mut Session, events| {
         let mut viewport = Rect::NOTHING;
-        let _ = ctx.run(
+        let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(1080.0, 760.0),
                 )),
+                events,
                 ..Default::default()
             },
             |ctx| {
@@ -693,9 +707,9 @@ fn metadata_sidebar_keeps_viewport_fixed_when_values_arrive() {
                 egui::CentralPanel::default().show(ctx, |ui| viewport = ui.max_rect());
             },
         );
-        viewport
+        (viewport, output)
     };
-    let loading = viewport(&mut session);
+    let loading = frame(&mut session, vec![]).0;
     let texture = ctx.load_texture(
         "metadata fixture",
         egui::ColorImage::filled([1, 1], Color32::WHITE),
@@ -715,7 +729,55 @@ fn metadata_sidebar_keeps_viewport_fixed_when_values_arrive() {
         ],
     });
     assert!(loading.width() < 900.0);
-    assert_eq!(loading, viewport(&mut session));
+    let (loaded, output) = frame(&mut session, vec![]);
+    assert_eq!(loading, loaded);
+    let toggle_position = |output: &egui::FullOutput, open: bool| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Path(path) if path.points.len() == 3 && path.stroke.width == 1.6 => {
+                    let [top, tip, bottom] = path.points[..] else {
+                        unreachable!()
+                    };
+                    assert_eq!(tip.x > top.x, open);
+                    Some(top.lerp(bottom, 0.5).lerp(tip, 0.5))
+                }
+                _ => None,
+            })
+            .expect("metadata toggle")
+    };
+    let click = |session: &mut Session, pos| {
+        frame(session, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                session,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+    };
+    let open_toggle = toggle_position(&output, true);
+    let heading_y = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Metadaten" => {
+                Some(text.pos.y + text.galley.size().y / 2.0)
+            }
+            _ => None,
+        })
+        .expect("metadata heading");
+    assert!((open_toggle.y - heading_y).abs() <= 1.0);
+    click(&mut session, open_toggle);
+    let (collapsed, output) = frame(&mut session, vec![]);
+    assert!(collapsed.width() > loading.width() + 100.0);
+    click(&mut session, toggle_position(&output, false));
+    assert_eq!(loading, frame(&mut session, vec![]).0);
 }
 
 #[test]
@@ -829,7 +891,7 @@ fn filmstrip_sort_button_reverses_thumbnails_and_navigation() {
         frame(session, vec![button_event(true)]);
         frame(session, vec![button_event(false)])
     };
-    let sort_button = egui::pos2(23.0, 25.0);
+    let sort_button = egui::pos2(83.0, 24.0);
     let assert_arrow = |shapes: Vec<egui::epaint::ClippedShape>, points_up| {
         let (wing, tip) = shapes
             .iter()
@@ -868,6 +930,14 @@ fn filmstrip_sort_button_reverses_thumbnails_and_navigation() {
     assert_eq!(session.current, Some(PhotoId(1)));
     assert_arrow(click(&mut session, sort_button), true);
     assert_first(&session, 0);
+    click(&mut session, egui::pos2(20.0, 24.0));
+    assert!(!session.filmstrip_open);
+    assert!(session.strip_rows.is_empty());
+    assert_eq!(session.current, Some(PhotoId(1)));
+    click(&mut session, egui::pos2(21.0, 24.0));
+    assert!(session.filmstrip_open);
+    frame(&mut session, vec![]);
+    assert!(session.strip_rows.contains(&1));
 }
 
 #[test]
@@ -1028,6 +1098,287 @@ fn undo_stays_next_to_skip_at_narrow_and_wide_window_sizes() {
 }
 
 #[test]
+fn arrows_leave_open_photos_only_after_the_skip_is_saved() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let path = temp.path().to_owned();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    session.saved_session = Some("session".into());
+    session.scanning = false;
+    session.append_records(
+        (0..3)
+            .map(|index| {
+                Pairing::RawOnly(SourceFile {
+                    relative: format!("photo{index}.NEF").into(),
+                    kind: Kind::Raw,
+                    len: 0,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                    identity: FileIdentity(1, index),
+                })
+            })
+            .collect(),
+    );
+    session.catalog_command();
+    session.go_to(1);
+    session.toggle_open_filter();
+    let press = |session: &mut Session, key, pressed, modifiers| {
+        let mut action = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            },
+            |ctx| action = session.show(ctx, true, false, None, None),
+        );
+        action
+    };
+    assert!(
+        press(
+            &mut session,
+            egui::Key::ArrowLeft,
+            true,
+            egui::Modifiers::SHIFT
+        )
+        .is_none()
+    );
+    assert_eq!(session.current, Some(PhotoId(0)));
+    assert_eq!(session.skipped.len(), 0);
+    press(
+        &mut session,
+        egui::Key::ArrowLeft,
+        false,
+        egui::Modifiers::SHIFT,
+    );
+    session.go_to(1);
+    let skip_with = |key, offset, token, saved, next, session: &mut Session| {
+        let current = session.current;
+        let Some(ReviewAction::Skip(chosen)) = press(session, key, true, egui::Modifiers::NONE)
+        else {
+            panic!("expected a skip action");
+        };
+        assert_eq!(chosen, offset);
+        assert!(matches!(
+            session.decision_command(token, Some(chosen)),
+            Some(crate::import::Command::Decide {
+                decision: Decision::Skip,
+                ..
+            })
+        ));
+        assert_eq!(session.current, current);
+        assert!(!session.is_decided(current.unwrap()));
+        session.finish_decision(token, saved);
+        assert_eq!(session.current.map(|photo| photo.0), next);
+        press(session, key, false, egui::Modifiers::NONE);
+    };
+    skip_with(egui::Key::ArrowLeft, -1, 1, false, Some(1), &mut session);
+    assert_eq!(session.visible_count(), 3);
+    skip_with(egui::Key::ArrowLeft, -1, 2, true, Some(0), &mut session);
+    skip_with(egui::Key::ArrowRight, 1, 3, true, Some(2), &mut session);
+    skip_with(egui::Key::ArrowRight, 1, 4, true, None, &mut session);
+    assert_eq!(session.visible_count(), 0);
+    assert_eq!(session.skipped.len(), 3);
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        press(&mut session, egui::Key::Z, true, ctrl),
+        Some(ReviewAction::UndoSkip)
+    ));
+    assert!(matches!(
+        session.undo_skip_command(5),
+        Some(crate::import::Command::Decide {
+            decision: Decision::Unskip,
+            ..
+        })
+    ));
+    session.finish_decision(5, true);
+    assert_eq!(session.current, Some(PhotoId(2)));
+    assert_eq!(session.visible_count(), 1);
+    assert_eq!(session.skipped.len(), 2);
+    session.toggle_open_filter();
+    assert_eq!(session.visible_count(), 3);
+    session.go_to(0);
+    assert!(
+        press(
+            &mut session,
+            egui::Key::ArrowRight,
+            true,
+            egui::Modifiers::NONE
+        )
+        .is_none()
+    );
+    assert_eq!(session.current, Some(PhotoId(1)));
+}
+
+#[test]
+fn source_grid_keeps_the_filter_and_search_can_open_a_photo() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    chrome::install(&ctx);
+    let path = temp.path().to_owned();
+    let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
+    let mut session = Session::new(path, workers);
+    session.saved_session = Some("session".into());
+    session.scanning = false;
+    session.append_records(
+        (0..3)
+            .map(|index| {
+                Pairing::JpegOnly(SourceFile {
+                    relative: format!("photo{index}.jpg").into(),
+                    kind: Kind::Jpeg,
+                    len: 0,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                    identity: FileIdentity(1, index),
+                })
+            })
+            .collect(),
+    );
+    session.catalog_command();
+    session.go_to(1);
+    session.decision_command(1, Some(1)).unwrap();
+    session.finish_decision(1, true);
+    session.go_to(0);
+    session.toggle_open_filter();
+    let frame = |session: &mut Session, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(520.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TopBottomPanel::top("test-review-header").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        session.show_grid_toggle(ui, true);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            session.show_photo_search(ui, true);
+                        });
+                    });
+                });
+                session.show(ctx, true, false, None, None);
+            },
+        )
+    };
+    frame(&mut session, vec![]);
+    let output = frame(&mut session, vec![]);
+    let grid_button = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect)
+                if rect.rect.size() == egui::Vec2::splat(3.0)
+                    && rect.rect.left() < 40.0
+                    && rect.rect.top() < 40.0 =>
+            {
+                Some(rect.rect.center())
+            }
+            _ => None,
+        })
+        .nth(4)
+        .expect("center of the grid icon in the top left");
+    frame(&mut session, vec![egui::Event::PointerMoved(grid_button)]);
+    for pressed in [true, false] {
+        frame(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: grid_button,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    assert!(session.source_grid);
+    assert_eq!(session.current, Some(PhotoId(0)));
+    let output = frame(&mut session, vec![]);
+    let has_caption = |expected| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text == expected)
+        })
+    };
+    assert!(has_caption("photo0.jpg") && has_caption("photo2.jpg"));
+    assert!(!has_caption("photo1.jpg"));
+    assert!(has_caption("33 %"));
+
+    let key = |key, modifiers, pressed| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    frame(&mut session, vec![key(egui::Key::F, ctrl, true)]);
+    assert!(session.search_active(&ctx));
+    frame(&mut session, vec![egui::Event::Text("PHOTO2".into())]);
+    frame(
+        &mut session,
+        vec![key(egui::Key::Enter, egui::Modifiers::NONE, true)],
+    );
+    assert!(!session.search_active(&ctx));
+    assert!(session.source_grid);
+    assert_eq!(session.current, Some(PhotoId(2)));
+    frame(
+        &mut session,
+        vec![key(egui::Key::Enter, egui::Modifiers::NONE, false)],
+    );
+    frame(&mut session, vec![key(egui::Key::F, ctrl, false)]);
+    frame(&mut session, vec![key(egui::Key::F, ctrl, true)]);
+    frame(&mut session, vec![egui::Event::Text("photo0".into())]);
+    let suggestions = frame(&mut session, vec![]);
+    let match_position = suggestions
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "1 · photo0.jpg" => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            _ => None,
+        })
+        .expect("search suggestion below the field");
+    frame(
+        &mut session,
+        vec![egui::Event::PointerMoved(match_position)],
+    );
+    for pressed in [true, false] {
+        frame(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: match_position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    assert!(!session.search_active(&ctx));
+    assert_eq!(session.current, Some(PhotoId(0)));
+    frame(
+        &mut session,
+        vec![key(egui::Key::Enter, egui::Modifiers::NONE, true)],
+    );
+    assert!(!session.source_grid);
+    assert_eq!(session.current, Some(PhotoId(0)));
+}
+
+#[test]
 fn review_shortcuts_ignore_held_accept_and_let_a_skipped_photo_be_accepted() {
     let temp = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
@@ -1059,8 +1410,8 @@ fn review_shortcuts_ignore_held_accept_and_let_a_skipped_photo_be_accepted() {
             },
             |ctx| match session.show(ctx, enabled, true, None, None) {
                 Some(ReviewAction::Keep) => accept = true,
-                Some(ReviewAction::Skip) => {
-                    session.decision = Some((1, PhotoId(0), Decision::Skip));
+                Some(ReviewAction::Skip(offset)) => {
+                    session.decision = Some((1, PhotoId(0), Decision::Skip, Some(offset)));
                     assert!(!session.skipped.contains(&PhotoId(0)));
                     session.finish_decision(1, true);
                 }

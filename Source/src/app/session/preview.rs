@@ -292,8 +292,12 @@ impl Session {
 
     fn rebuild_prefetch(&mut self, viewport: [usize; 2]) {
         let margin = if self.transfer_pressure { 0 } else { 2 };
-        let strip_rows = self.strip_rows.start.saturating_sub(margin)
-            ..(self.strip_rows.end + margin).min(self.visible_count());
+        let strip_rows = if self.filmstrip_open {
+            self.strip_rows.start.saturating_sub(margin)
+                ..(self.strip_rows.end + margin).min(self.visible_count())
+        } else {
+            0..0
+        };
         let direction = self.direction;
         let ahead = if self.transfer_pressure {
             0

@@ -9,7 +9,7 @@ mod tests;
 
 pub(crate) use destination::{Destination, save_copy};
 pub use model::{Folder, Job, State, native_path, system_time};
-pub use review::{Decision, Review};
+pub use review::{Decision, Review, ReviewLayout};
 pub use transfer::UNDO_FOLDER;
 
 use std::collections::HashSet;
@@ -79,6 +79,7 @@ pub enum ReviewWrite {
         session: String,
         cursor: Option<String>,
         viewed: Vec<String>,
+        layout: Option<ReviewLayout>,
     },
 }
 
@@ -368,7 +369,10 @@ impl Coordinator {
                         session,
                         cursor,
                         viewed,
-                    } => self.journal.progress(session, cursor.as_deref(), viewed),
+                        layout,
+                    } => self
+                        .journal
+                        .progress(session, cursor.as_deref(), viewed, *layout),
                 };
                 let _ = ack.try_send(result.map_err(|error| error.to_string()));
                 self.ctx.request_repaint();

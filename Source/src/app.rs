@@ -821,13 +821,13 @@ impl ImageSort {
         }
     }
 
-    fn decide(&mut self, skip: bool) {
+    fn save_decision(&mut self, make_command: impl FnOnce(&mut Session, u64) -> Option<Command>) {
         self.sequence += 1;
         let token = self.sequence;
         let command = self
             .session
             .as_mut()
-            .and_then(|session| session.decision_command(token, skip));
+            .and_then(|session| make_command(session, token));
         if let Some(command) = command {
             if self.send(command) {
                 self.error = None;
@@ -1038,6 +1038,14 @@ impl ImageSort {
             .frame(chrome::panel(colors.toolbar, 14, 4))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if self.tab == Tab::Review
+                        && let Some(session) = &mut self.session
+                    {
+                        session.show_grid_toggle(ui, controls);
+                    }
+                    if self.tab == Tab::Imported {
+                        self.gallery.show_grid_toggle(ui, controls);
+                    }
                     for (tab, label) in [
                         (Tab::Review, language.text("Review", "Sichtung")),
                         (
@@ -1058,12 +1066,20 @@ impl ImageSort {
                             selected = tab;
                         }
                     }
+                    if selected == Tab::Review
+                        && let Some(session) = &mut self.session
+                    {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            session.show_photo_search(ui, controls);
+                        });
+                    }
                 });
             });
         if selected != self.tab {
             match self.tab {
                 Tab::Review => {
                     if let Some(session) = &mut self.session {
+                        session.close_photo_search(ctx);
                         session.suspend_browsing();
                     }
                 }
@@ -1309,7 +1325,12 @@ impl eframe::App for ImageSort {
         let toggle_fullscreen = self.show_folders(ctx, frame, picking, fullscreen);
         let controls =
             !picking && self.picker.is_none() && !self.validating && self.settings_dialog.is_none();
-        if controls && !egui::Popup::is_any_open(ctx) {
+        let searching = self.tab == Tab::Review
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.search_active(ctx));
+        if controls && !searching && !egui::Popup::is_any_open(ctx) {
             let mut next_fullscreen = toggle_fullscreen.then_some(!fullscreen);
             ctx.input(|input| {
                 for event in &input.events {
@@ -1398,9 +1419,14 @@ impl eframe::App for ImageSort {
         };
         match action {
             Some(ReviewAction::Keep) => self.accept(),
-            Some(ReviewAction::Skip) => self.decide(true),
+            Some(ReviewAction::Skip(offset)) => {
+                self.save_decision(|session, token| session.decision_command(token, Some(offset)))
+            }
+            Some(ReviewAction::UndoSkip) => self.save_decision(Session::undo_skip_command),
             Some(ReviewAction::Undo(id)) => self.undo_confirm = Some(id),
-            Some(ReviewAction::Choose) => self.decide(false),
+            Some(ReviewAction::Choose) => {
+                self.save_decision(|session, token| session.decision_command(token, None))
+            }
             Some(ReviewAction::File(action, file)) => {
                 if self.photo_task.is_some() {
                     self.error = Some(

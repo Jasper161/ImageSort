@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Settings;
 use super::model::{Folder, Job};
-use super::review::{Decision, PhotoReview, Review};
+use super::review::{Decision, PhotoReview, Review, ReviewLayout};
 use crate::catalog::Pairing;
 use crate::language::Language;
 use crate::theme::Theme;
@@ -91,6 +91,16 @@ impl Journal {
                  photo TEXT NOT NULL,
                  record BLOB NOT NULL,
                  PRIMARY KEY (session, photo)
+             );
+             CREATE TABLE IF NOT EXISTS review_layout (
+                 session TEXT PRIMARY KEY,
+                 record BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS review_skip_history (
+                 ordinal INTEGER PRIMARY KEY,
+                 session TEXT NOT NULL,
+                 photo TEXT NOT NULL,
+                 UNIQUE (session, photo)
              );
              CREATE TABLE IF NOT EXISTS review_views (
                  session TEXT NOT NULL,
@@ -213,9 +223,21 @@ impl Journal {
             cursor,
             viewed: Default::default(),
             skipped: Default::default(),
+            skip_history: Vec::new(),
             choices: Default::default(),
             accepted: Default::default(),
             complete,
+            layout: tx
+                .query_row(
+                    "SELECT record FROM review_layout WHERE session=?1",
+                    [&session],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .optional()
+                .map_err(sql)?
+                .map(|data| serde_json::from_slice(&data))
+                .transpose()?
+                .unwrap_or_default(),
         };
         {
             let mut views = tx
@@ -258,6 +280,16 @@ impl Journal {
                     review.accepted.insert(photo, job);
                 }
             }
+        }
+        {
+            let mut history = tx
+                .prepare("SELECT photo FROM review_skip_history WHERE session=?1 ORDER BY ordinal")
+                .map_err(sql)?;
+            review.skip_history = history
+                .query_map([&session], |row| row.get(0))
+                .map_err(sql)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sql)?;
         }
         tx.commit().map_err(sql)?;
         Ok(review)
@@ -349,6 +381,7 @@ impl Journal {
         session: &str,
         cursor: Option<&str>,
         viewed: &[String],
+        layout: Option<ReviewLayout>,
     ) -> io::Result<()> {
         let tx = self.db.transaction().map_err(sql)?;
         if let Some(photo) = cursor {
@@ -369,6 +402,14 @@ impl Journal {
                 insert.execute(params![session, photo]).map_err(sql)?;
             }
         }
+        if let Some(layout) = layout {
+            tx.execute(
+                "INSERT INTO review_layout (session, record) VALUES (?1, ?2)
+                 ON CONFLICT(session) DO UPDATE SET record=excluded.record",
+                params![session, serde_json::to_vec(&layout)?],
+            )
+            .map_err(sql)?;
+        }
         tx.commit().map_err(sql)
     }
 
@@ -376,7 +417,26 @@ impl Journal {
         let tx = self.db.transaction().map_err(sql)?;
         let mut review = photo_review(&tx, session, photo)?;
         match decision {
-            Decision::Skip => review.skipped = true,
+            Decision::Skip if review.accepted.is_none() && !review.skipped => {
+                review.skipped = true;
+                tx.execute(
+                    "INSERT INTO review_skip_history (session, photo) VALUES (?1, ?2)
+                     ON CONFLICT(session, photo) DO NOTHING",
+                    params![session, photo],
+                )
+                .map_err(sql)?;
+                tx.execute(
+                    "INSERT INTO review_views (session, photo) VALUES (?1, ?2)
+                     ON CONFLICT(session, photo) DO NOTHING",
+                    params![session, photo],
+                )
+                .map_err(sql)?;
+            }
+            Decision::Skip => {}
+            Decision::Unskip => {
+                review.skipped = false;
+                clear_skip_history(&tx, session, photo)?;
+            }
             Decision::Choose(files) => review.choice = Some(files),
         }
         save_photo_review(&tx, session, photo, &review)?;
@@ -445,6 +505,7 @@ impl Journal {
             review.skipped = false;
             review.accepted = Some(job.id.clone());
             save_photo_review(&tx, session, &photo, &review)?;
+            clear_skip_history(&tx, session, &photo)?;
         }
         before_commit();
         tx.commit().map_err(sql)?;
@@ -582,11 +643,20 @@ fn prepare_private_directory(directory: &Path) -> io::Result<PathBuf> {
 }
 
 fn clear_review(db: &Connection, session: &str, photo: &str) -> io::Result<()> {
+    clear_skip_history(db, session, photo)?;
     db.prepare_cached("DELETE FROM photo_review WHERE session=?1 AND photo=?2")
         .map_err(sql)?
         .execute(params![session, photo])
         .map_err(sql)?;
     db.prepare_cached("DELETE FROM review_views WHERE session=?1 AND photo=?2")
+        .map_err(sql)?
+        .execute(params![session, photo])
+        .map_err(sql)?;
+    Ok(())
+}
+
+fn clear_skip_history(db: &Connection, session: &str, photo: &str) -> io::Result<()> {
+    db.prepare_cached("DELETE FROM review_skip_history WHERE session=?1 AND photo=?2")
         .map_err(sql)?
         .execute(params![session, photo])
         .map_err(sql)?;

@@ -11,14 +11,63 @@ impl Session {
         let colors = chrome::palette(ctx);
         let language = Language::current(ctx);
         self.pending_choice = None;
+        let open = self.metadata_open;
+        let margin = if open { 12 } else { 6 };
+        let width = if !open {
+            42.0
+        } else if chrome::compact(ctx) {
+            157.0
+        } else {
+            234.0
+        };
         egui::SidePanel::right("photo_metadata")
             .resizable(false)
-            .exact_width(if chrome::compact(ctx) { 157.0 } else { 234.0 })
-            .frame(chrome::panel(colors.panel, 12, 9))
+            .exact_width(width)
+            .frame(chrome::panel(colors.panel, margin, 8))
             .show(ctx, |ui| {
-                let rect = ui.max_rect().expand2(egui::vec2(12.0, 9.0));
+                let rect = ui.max_rect().expand2(egui::vec2(f32::from(margin), 8.0));
                 chrome::edge(ui, rect.left_top(), rect.left_bottom());
-                chrome::heading(ui, language.text("Metadata", "Metadaten"));
+                let (header, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 32.0),
+                    egui::Sense::hover(),
+                );
+                let hint = if open {
+                    language.text("Collapse metadata", "Metadaten einklappen")
+                } else {
+                    language.text("Expand metadata", "Metadaten ausklappen")
+                };
+                let builder = egui::UiBuilder::new()
+                    .id_salt("metadata-header")
+                    .max_rect(header);
+                let mut header_ui = ui.new_child(if controls {
+                    builder
+                } else {
+                    builder.disabled()
+                });
+                let toggle = chrome::collapse_toggle(
+                    &mut header_ui,
+                    header.left_top() + egui::vec2(0.0, 4.0),
+                    open,
+                    hint,
+                );
+                if toggle.clicked() {
+                    self.metadata_open = !open;
+                    self.layout_changed();
+                    if toggle.clicked_by(egui::PointerButton::Primary) {
+                        toggle.surrender_focus();
+                    }
+                    ctx.request_repaint();
+                }
+                if !open {
+                    return;
+                }
+                ui.painter().text(
+                    egui::pos2(header.left() + 30.0, header.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    language.text("Metadata", "Metadaten"),
+                    egui::FontId::proportional(13.0),
+                    colors.text,
+                );
                 ui.add_space(3.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])

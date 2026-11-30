@@ -8,15 +8,19 @@ On Windows and X11, you can drag a folder into the window and drop it on **Sourc
 
 ImageSort starts maximized with standard window controls.
 
-Click a photo in the filmstrip or use **Left** and **Right**. Double-click the preview to switch between fit and 100%. Scroll over the image to zoom around the pointer and drag to pan. Press **0** for fit, **1** for one JPEG pixel per physical display pixel, or **F** to toggle fullscreen. **Esc** exits fullscreen.
+In the source viewer, **Left** and **Right** mark the current photo as skipped if it has no decision, then move in the corresponding direction. For a photo with a decision, the keys move through the photos. Hold **Shift** with **Left** or **Right** to browse without making a decision. Click a thumbnail or the on-screen navigation arrows to browse. **Undo skip** or **Ctrl+Z** reopens the most recent skip in the current photo format and selects that photo again.
+
+Use the grid icon in the upper left to switch between the grid and single photo view. Both views follow the current order and the **Open only** filter, and keep the same selected photo. In the grid, the arrow keys select a thumbnail. **Enter** or a double-click opens it. Type in the search field at the top or press **Ctrl+F** to look up a filename or the photo number shown in the current view.
+
+Double-click the preview to switch between fit and 100%. Scroll over the image to zoom around the pointer and drag to pan. Press **0** for fit, **1** for one JPEG pixel per physical display pixel, or **F** to toggle fullscreen. **Esc** exits fullscreen.
 
 Each source thumbnail shows its saved review status next to the photo number: a green check means selected for import, amber double chevrons (`>>`) mean skipped, a solid dot means viewed without a decision, and an empty circle means not yet viewed. Hover over a thumbnail or the symbol legend above the filmstrip for an explanation. A check appears once the selection is saved, even if its transfer is still queued. Undoing an import returns the photo to viewed without a decision.
 
-The **Metadata** panel shows the selected JPEG and RAW sizes in decimal MB and their bit depths when the file headers provide them. It also shows ISO, aperture, focal length, shutter speed, and other EXIF fields from the JPEG. The viewer can show a histogram of the fit preview.
+Use the arrow next to **Metadata** to collapse or reopen the panel. The panel shows the selected JPEG and RAW sizes in decimal MB and their bit depths when the file headers provide them. It also shows ISO, aperture, focal length, shutter speed, and other EXIF fields from the JPEG. The viewer can show a histogram of the fit preview.
 
 Right-click the photo to access available file actions. **Copy** puts a decoded JPEG on the clipboard. **Save as…** writes a copy of the selected original. **Show file location** opens the file's location when the source is online.
 
-Open **Imported photos** to browse a thumbnail grid of completed imports, even when the source card is disconnected. Double-click a photo to open the full viewer and use **Back to grid** to return to the overview. If you imported to several destinations, select the folder in the gallery. **Refresh** rechecks the recorded files on disk.
+Open **Imported photos** to browse a thumbnail grid of completed imports, even when the source card is disconnected. Select a photo with the arrow keys and press **Enter**, or double-click it. Use **Back to grid** or **Esc** to return to the overview. If you imported to several destinations, select the folder in the gallery. **Refresh** rechecks the recorded files on disk.
 
 ## Settings
 
@@ -36,9 +40,9 @@ RAW previews use the image embedded by the camera when available and can render 
 
 ## Card sessions
 
-ImageSort restores the last session, including the known catalog, review position, skips, and explicit JPEG/RAW member choices. If the card disconnects, you can continue reviewing local previews and saving decisions. **Keep** records which originals to copy and where to copy them. **Transfers** shows **Queued · waiting for card** until ImageSort can validate the card, files, and recorded destination. Missing or changed files leave a conflict in **Transfers**.
+ImageSort restores the last session, including the known catalog, review position, skips, and explicit JPEG/RAW member choices. It also restores the grid or single photo view, the open photo filter, the sort order, and the state of the thumbnail and metadata panels. If the card disconnects, you can continue reviewing local previews and saving decisions. **Keep** records which originals to copy and where to copy them. **Transfers** shows **Queued · waiting for card** until ImageSort can validate the card, files, and recorded destination. Missing or changed files leave a conflict in **Transfers**.
 
-The review progress bar shows the percentage of known photos already seen. A photo counts once when its preview appears in the viewer or when a Skip or Keep decision is saved. The progress is saved with the session and also updates during offline review.
+The progress bar shows the percentage of photos with a saved Keep or Skip decision. The status line lists the totals, and hovering over the bar shows how many photos were viewed. Counts apply to the current JPEG/RAW mode and update during offline review.
 
 ImageSort checks the previous source path in the background. If the mount path has changed, use the **Source** picker to locate the original folder. If the recorded volume, folder, or file versions cannot establish a match, the saved session remains offline. Use **New session** to open a different card.
 

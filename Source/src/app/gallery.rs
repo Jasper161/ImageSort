@@ -65,6 +65,26 @@ pub(super) struct Gallery {
 }
 
 impl Gallery {
+    pub(super) fn show_grid_toggle(&mut self, ui: &mut egui::Ui, controls: bool) {
+        let grid = self.view.as_ref().is_none_or(|view| !view.large);
+        let enabled = controls
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.large || view.session.current().is_some());
+        if chrome::grid_toggle(ui, enabled, grid)
+            && let Some(view) = &mut self.view
+        {
+            if view.large {
+                view.back_to_grid();
+            } else if let Some(photo) = view.session.current() {
+                view.session.go_to(photo.0);
+                view.large = true;
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub(super) fn invalidate_import(&mut self, id: &str) {
         self.known_imports = None;
         if self

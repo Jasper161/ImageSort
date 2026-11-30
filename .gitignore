@@ -3,6 +3,9 @@
 /Source/target/
 *.exe
 
+# Generated Graphify files
+/graphify-out/
+
 # Local IDE and desktop files
 /.idea/
 /Source/.idea/
