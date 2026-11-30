@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
@@ -20,6 +19,7 @@ use crate::ui::{self as chrome, ButtonKind};
 use crate::workers::Workers;
 
 mod folder_drop;
+mod folder_picker;
 mod gallery;
 mod photo_actions;
 mod session;
@@ -151,7 +151,7 @@ pub struct ImageSort {
     settings_dialog: Option<settings::Dialog>,
     undo_confirm: Option<String>,
     logo: egui::TextureHandle,
-    picker: Option<(FolderKind, Receiver<Option<PathBuf>>)>,
+    picker: Option<folder_picker::Dialog>,
     folder_drop: folder_drop::FolderDrop,
     photo_task: Option<PhotoTask>,
     validating: bool,
@@ -235,71 +235,27 @@ impl ImageSort {
         app
     }
 
-    fn pick_folder(&mut self, kind: FolderKind, ctx: &egui::Context, frame: &eframe::Frame) {
-        let language = self.settings.language;
-        let title = match kind {
-            FolderKind::Source | FolderKind::ReconnectSource | FolderKind::NewSource => {
-                language.text("Choose a photo source", "Fotoquelle wählen")
-            }
-            FolderKind::Destination => {
-                language.text("Choose an import destination", "Importziel wählen")
-            }
+    fn pick_folder(&mut self, kind: FolderKind, ctx: &egui::Context) {
+        let source = self.session.as_ref();
+        let initial = match kind {
+            FolderKind::Destination => self
+                .destination
+                .as_ref()
+                .map(|folder| folder.path.as_path()),
+            FolderKind::Source => source
+                .filter(|session| session.connected())
+                .map(Session::path),
+            FolderKind::ReconnectSource | FolderKind::NewSource => None,
         };
-        let dialog = rfd::FileDialog::new()
-            .set_title(title)
-            .set_can_create_directories(kind == FolderKind::Destination)
-            .set_parent(frame);
-        let (sender, receiver) = bounded(1);
-        let ctx = ctx.clone();
-        let last_destination = if kind == FolderKind::Destination {
-            self.last_destination.clone()
-        } else {
-            None
-        };
-        match thread::Builder::new()
-            .name("folder-picker".into())
-            .spawn(move || {
-                let directory = last_destination
-                    .as_deref()
-                    .map(|path| path.parent().unwrap_or(path))
-                    .filter(|path| path.is_dir());
-                let dialog = if let Some(directory) = directory {
-                    dialog.set_directory(directory)
-                } else {
-                    dialog
-                };
-                let _ = sender.try_send(dialog.pick_folder());
-                ctx.request_repaint();
-            }) {
-            Ok(_) => self.picker = Some((kind, receiver)),
+        match folder_picker::Dialog::new(
+            ctx,
+            kind,
+            initial,
+            source.map(Session::path),
+            self.last_destination.as_deref(),
+        ) {
+            Ok(dialog) => self.picker = Some(dialog),
             Err(error) => self.error = Some(error.to_string()),
-        }
-    }
-
-    fn poll_picker(&mut self, ctx: &egui::Context) {
-        let Some((kind, picker)) = &self.picker else {
-            return;
-        };
-        let kind = *kind;
-        match picker.try_recv() {
-            Ok(Some(path)) => {
-                self.picker = None;
-                self.choose_folder(kind, path, ctx);
-            }
-            Ok(None) => self.picker = None,
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.picker = None;
-                self.error = Some(
-                    self.settings
-                        .language
-                        .text(
-                            "The source folder picker closed unexpectedly.",
-                            "Die Ordnerauswahl wurde unerwartet geschlossen.",
-                        )
-                        .into(),
-                );
-            }
         }
     }
 
@@ -888,13 +844,7 @@ impl ImageSort {
         });
     }
 
-    fn show_folders(
-        &mut self,
-        ctx: &egui::Context,
-        frame: &eframe::Frame,
-        picking: bool,
-        fullscreen: bool,
-    ) -> bool {
+    fn show_folders(&mut self, ctx: &egui::Context, picking: bool, fullscreen: bool) -> bool {
         let colors = chrome::palette(ctx);
         let language = self.settings.language;
         egui::TopBottomPanel::top("source")
@@ -939,7 +889,7 @@ impl ImageSort {
                     } else {
                         FolderKind::Source
                     };
-                    self.pick_folder(kind, ctx, frame);
+                    self.pick_folder(kind, ctx);
                 }
                 let destination = self
                     .destination
@@ -952,7 +902,7 @@ impl ImageSort {
                     destination_rect,
                     !picking && self.picker.is_none() && self.importer.is_some(),
                 ) {
-                    self.pick_folder(FolderKind::Destination, ctx, frame);
+                    self.pick_folder(FolderKind::Destination, ctx);
                 }
                 let rescan_rect = Rect::from_min_size(
                     egui::pos2(destination_rect.right() + gap, button_top),
@@ -992,7 +942,7 @@ impl ImageSort {
                                 self.choose_folder(FolderKind::Source, path, ctx);
                             }
                         } else {
-                            self.pick_folder(FolderKind::NewSource, ctx, frame);
+                            self.pick_folder(FolderKind::NewSource, ctx);
                         }
                     }
                 });
@@ -1297,7 +1247,6 @@ impl eframe::App for ImageSort {
         if self.finish_close(ctx) {
             return;
         }
-        self.poll_picker(ctx);
         let mut picking = self.picker.is_some()
             || self.validating
             || self.pending_folder.is_some()
@@ -1322,7 +1271,7 @@ impl eframe::App for ImageSort {
             }
         }
         let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-        let toggle_fullscreen = self.show_folders(ctx, frame, picking, fullscreen);
+        let toggle_fullscreen = self.show_folders(ctx, picking, fullscreen);
         let controls =
             !picking && self.picker.is_none() && !self.validating && self.settings_dialog.is_none();
         let searching = self.tab == Tab::Review
@@ -1457,6 +1406,18 @@ impl eframe::App for ImageSort {
                 }
             }
             None => {}
+        }
+        if let Some(picker) = &mut self.picker {
+            let dialog = picker.show(ctx, self.settings.language);
+            if let Some(path) = dialog.inner {
+                let kind = picker.kind;
+                self.picker = None;
+                self.choose_folder(kind, path, ctx);
+                ctx.request_repaint();
+            } else if dialog.should_close() {
+                self.picker = None;
+                ctx.request_repaint();
+            }
         }
         let source_mode = self.session.as_ref().map(Session::photo_mode);
         if let Some(draft) = &mut self.settings_dialog {

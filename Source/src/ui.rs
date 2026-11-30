@@ -1,4 +1,5 @@
 use eframe::egui::{self, Button, Color32, Frame, Margin, Rect, Response, RichText, Stroke};
+use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 
 use crate::language::Language;
 use crate::theme::{Palette, Theme, widget};
@@ -6,6 +7,14 @@ use crate::theme::{Palette, Theme, widget};
 pub const CONTROL_HEIGHT: f32 = 32.0;
 
 pub fn install(ctx: &egui::Context) {
+    ctx.add_font(FontInsert::new(
+        "Inter",
+        egui::FontData::from_static(include_bytes!("../assets/inter/Inter-Regular.ttf")),
+        vec![InsertFontFamily {
+            family: egui::FontFamily::Proportional,
+            priority: FontPriority::Highest,
+        }],
+    ));
     Theme::default().apply(ctx);
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);

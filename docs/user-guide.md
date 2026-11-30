@@ -2,6 +2,8 @@
 
 Choose a **Source** and a separate **Destination** in ImageSort. **Keep** queues the selected originals for import. **Skip** advances the review, and you can go back and keep a skipped photo later.
 
+Use the sidebar in the folder picker to jump to a drive or a recently used folder. Enter a path at the top or filter the subfolders by name. Double-click a folder to open it. To confirm, select a subfolder or leave the list unselected to use the current folder. When choosing a destination, **New folder** creates a folder inside the current one.
+
 On Windows and X11, you can drag a folder into the window and drop it on **Source** on the left or **Destination** on the right. When only one folder is set, ImageSort highlights the empty side. Dropping onto an occupied side replaces the selected folder.
 
 ## Viewer
