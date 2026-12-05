@@ -300,6 +300,11 @@ impl Session {
         self.update_photo_mode();
     }
 
+    pub(super) fn reset_photo_mode(&mut self) {
+        self.photo_mode_override = None;
+        self.update_photo_mode();
+    }
+
     pub(super) fn photo_mode(&self) -> PhotoMode {
         match self.filtered_kind() {
             Some(Kind::Jpeg) => PhotoMode::JpegOnly,

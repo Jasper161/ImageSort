@@ -93,25 +93,32 @@ impl Session {
     ) -> Option<ReviewAction> {
         let colors = chrome::palette(ctx);
         let language = Language::current(ctx);
-        const ROW: f32 = 77.0;
         let mut selected = None;
         let mut action = None;
         let open = self.filmstrip_open;
         let margin = if open { 8 } else { 6 };
-        let width = if !open {
-            42.0
-        } else if chrome::compact(ctx) {
-            103.0
+        let default_width = if chrome::compact(ctx) { 103.0 } else { 138.0 };
+        let max_width = (ctx.screen_rect().width() * 0.43).clamp(default_width, 360.0);
+        let panel_size = chrome::PanelSize::new("filmstrip-width", 103.0..=max_width);
+        let width = if open {
+            panel_size.custom(ctx).unwrap_or(default_width)
         } else {
-            138.0
+            42.0
         };
+        let row_height = (77.0 + (width - default_width) * 0.60).max(56.0);
         egui::SidePanel::left("filmstrip")
             .resizable(false)
             .exact_width(width)
             .frame(chrome::panel(colors.panel, margin, 8))
             .show(ctx, |ui| {
                 let rect = ui.max_rect().expand2(egui::vec2(f32::from(margin), 8.0));
-                chrome::edge(ui, rect.right_top(), rect.right_bottom());
+                panel_size.show_edge(
+                    ui,
+                    rect,
+                    chrome::ResizeEdge::Right,
+                    open.then_some(width),
+                    controls,
+                );
                 let (header, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
                 let hint = if open {
@@ -222,18 +229,18 @@ impl Session {
                     area = area.vertical_scroll_offset(0.0);
                     ctx.request_repaint();
                 } else if let Some(row) = scroll_to.and_then(|index| self.filmstrip_row(index)) {
-                    let stride = ROW + ui.spacing().item_spacing.y;
+                    let stride = row_height + ui.spacing().item_spacing.y;
                     area = area.vertical_scroll_offset(
                         ((row as f32 + 0.5) * stride - ui.available_height() / 2.0).max(0.0),
                     );
                 }
                 let mut upload = true;
-                area.show_rows(ui, ROW, self.visible_count(), |ui, rows| {
+                area.show_rows(ui, row_height, self.visible_count(), |ui, rows| {
                     self.strip_rows = rows.clone();
                     for row in rows {
                         let index = self.filmstrip_index(row);
                         let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), ROW),
+                            egui::vec2(ui.available_width(), row_height),
                             if controls {
                                 Sense::click()
                             } else {

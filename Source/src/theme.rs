@@ -4,17 +4,19 @@ use eframe::egui::{self, Color32, Stroke};
 pub enum Theme {
     #[default]
     Classic,
-    Codex,
+    Gray,
+    BlackOrange,
     Light,
 }
 
 impl Theme {
-    pub const ALL: [Self; 3] = [Self::Classic, Self::Codex, Self::Light];
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Gray, Self::BlackOrange, Self::Light];
 
     pub fn code(self) -> &'static str {
         match self {
             Self::Classic => "classic",
-            Self::Codex => "codex",
+            Self::Gray => "codex", // Preserve the saved value for the renamed gray theme.
+            Self::BlackOrange => "black_orange",
             Self::Light => "light",
         }
     }
@@ -29,7 +31,7 @@ impl Theme {
 
     pub fn apply(self, ctx: &egui::Context) {
         let mode = match self {
-            Self::Classic | Self::Codex => egui::Theme::Dark,
+            Self::Classic | Self::Gray | Self::BlackOrange => egui::Theme::Dark,
             Self::Light => egui::Theme::Light,
         };
         ctx.set_theme(mode);
@@ -41,7 +43,8 @@ impl Theme {
     pub fn palette(self) -> &'static Palette {
         match self {
             Self::Classic => &CLASSIC,
-            Self::Codex => &CODEX,
+            Self::Gray => &GRAY,
+            Self::BlackOrange => &BLACK_ORANGE,
             Self::Light => &LIGHT,
         }
     }
@@ -68,26 +71,26 @@ pub struct Palette {
 }
 
 const CLASSIC: Palette = Palette {
-    viewer: Color32::from_rgb(24, 25, 27),
-    panel: Color32::from_rgb(32, 34, 37),
-    toolbar: Color32::from_rgb(39, 41, 45),
-    inset: Color32::from_rgb(27, 29, 32),
-    border: Color32::from_rgb(55, 58, 63),
-    text: Color32::from_rgb(233, 235, 238),
-    muted: Color32::from_rgb(167, 174, 184),
-    accent: Color32::from_rgb(142, 183, 234),
+    viewer: Color32::from_rgb(22, 23, 25),
+    panel: Color32::from_rgb(31, 36, 43),
+    toolbar: Color32::from_rgb(42, 48, 58),
+    inset: Color32::from_rgb(23, 29, 37),
+    border: Color32::from_rgb(59, 69, 84),
+    text: Color32::from_rgb(236, 241, 247),
+    muted: Color32::from_rgb(172, 183, 199),
+    accent: Color32::from_rgb(159, 195, 247),
     success: Color32::from_rgb(138, 207, 165),
     warning: Color32::from_rgb(230, 183, 124),
     error: Color32::from_rgb(246, 154, 151),
-    selected: Color32::from_rgb(49, 65, 86),
-    button: Color32::from_rgb(48, 51, 56),
-    button_hover: Color32::from_rgb(58, 62, 68),
-    button_hover_border: Color32::from_rgb(84, 90, 99),
-    button_active: Color32::from_rgb(46, 55, 68),
+    selected: Color32::from_rgb(45, 63, 87),
+    button: Color32::from_rgb(47, 55, 67),
+    button_hover: Color32::from_rgb(58, 69, 84),
+    button_hover_border: Color32::from_rgb(100, 122, 150),
+    button_active: Color32::from_rgb(43, 61, 84),
     histogram: Color32::from_rgb(31, 33, 36),
 };
 
-const CODEX: Palette = Palette {
+const GRAY: Palette = Palette {
     viewer: Color32::from_gray(23),
     panel: Color32::from_gray(30),
     toolbar: Color32::from_gray(35),
@@ -102,6 +105,24 @@ const CODEX: Palette = Palette {
     button_hover_border: Color32::from_gray(91),
     button_active: Color32::from_gray(67),
     histogram: Color32::from_gray(30),
+    ..CLASSIC
+};
+
+const BLACK_ORANGE: Palette = Palette {
+    viewer: Color32::from_rgb(0x0b, 0x0b, 0x0f),
+    panel: Color32::from_rgb(0x14, 0x14, 0x19),
+    toolbar: Color32::from_rgb(0x1a, 0x19, 0x1f),
+    inset: Color32::from_rgb(0x10, 0x10, 0x14),
+    border: Color32::from_rgb(0x34, 0x30, 0x37),
+    text: Color32::from_gray(0xe6),
+    muted: Color32::from_rgb(0xab, 0xa6, 0xa8),
+    accent: Color32::from_rgb(0xf9, 0xb9, 0x8c),
+    selected: Color32::from_rgb(0x3c, 0x2b, 0x25),
+    button: Color32::from_rgb(0x24, 0x22, 0x28),
+    button_hover: Color32::from_rgb(0x31, 0x2b, 0x30),
+    button_hover_border: Color32::from_rgb(0x77, 0x57, 0x47),
+    button_active: Color32::from_rgb(0x44, 0x30, 0x27),
+    histogram: Color32::from_rgb(0x16, 0x15, 0x1a),
     ..CLASSIC
 };
 
@@ -135,6 +156,9 @@ fn visuals(theme: Theme, mode: egui::Theme) -> egui::Visuals {
     visuals.weak_text_color = Some(colors.muted);
     visuals.faint_bg_color = colors.inset;
     visuals.extreme_bg_color = colors.inset;
+    if theme == Theme::Classic {
+        visuals.text_edit_bg_color = Some(colors.viewer);
+    }
     visuals.panel_fill = colors.panel;
     visuals.window_fill = colors.toolbar;
     visuals.window_stroke = Stroke::new(1.0_f32, colors.border);

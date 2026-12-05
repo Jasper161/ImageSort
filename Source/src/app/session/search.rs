@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::language::Language;
+use crate::shortcuts::{Action, Shortcuts};
 use crate::ui as chrome;
 
 use super::Session;
@@ -44,6 +45,10 @@ impl Session {
         self.search_open || ctx.memory(|memory| memory.has_focus(search_id()))
     }
 
+    pub(in crate::app) fn search_has_keyboard_priority(&self, ctx: &egui::Context) -> bool {
+        self.search_active(ctx) || ctx.memory(|memory| memory.had_focus_last_frame(search_id()))
+    }
+
     pub(in crate::app) fn close_photo_search(&mut self, ctx: &egui::Context) {
         self.search_open = false;
         self.search_query.clear();
@@ -53,24 +58,30 @@ impl Session {
     pub(in crate::app) fn show_photo_search(&mut self, ui: &mut egui::Ui, controls: bool) {
         let ctx = ui.ctx().clone();
         let language = Language::current(&ctx);
+        let shortcuts = Shortcuts::current(&ctx);
         let enabled = controls && !self.is_saving() && self.visible_count() > 0;
         let focus = enabled
             && !egui::Popup::is_any_open(&ctx)
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+            && ui.input_mut(|input| shortcuts.consume(input, Action::FocusSearch, false));
         let width = ui.available_width().clamp(0.0, 310.0);
         let input = ui
             .add_enabled(
                 enabled,
                 egui::TextEdit::singleline(&mut self.search_query)
                     .id(search_id())
+                    .return_key(None)
                     .desired_width(width)
                     .min_size(egui::vec2(width, chrome::CONTROL_HEIGHT))
                     .vertical_align(egui::Align::Center)
                     .hint_text(language.text("Search photos…", "Fotos suchen…")),
             )
-            .on_hover_text(language.text(
-                "Search the current view by filename or photo number (Ctrl+F)",
-                "Aktuelle Ansicht nach Dateiname oder Bildnummer durchsuchen (Strg+F)",
+            .on_hover_text(shortcuts.hint(
+                Action::FocusSearch,
+                language,
+                language.text(
+                    "Search the current view by filename or photo number",
+                    "Aktuelle Ansicht nach Dateiname oder Bildnummer durchsuchen",
+                ),
             ));
         if !enabled {
             self.search_open = false;
@@ -82,8 +93,8 @@ impl Session {
         if focus || input.gained_focus() || input.clicked() || input.changed() {
             self.search_open = !self.search_query.trim().is_empty();
         }
-        if self.search_active(&ctx)
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        if self.search_has_keyboard_priority(&ctx)
+            && ui.input_mut(|input| shortcuts.consume(input, Action::CloseSearch, false))
         {
             self.close_photo_search(&ctx);
             return;
@@ -94,7 +105,7 @@ impl Session {
 
         let matches = self.search_matches(&self.search_query);
         let enter = (input.has_focus() || input.lost_focus())
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            && ui.input_mut(|input| shortcuts.consume(input, Action::OpenSearchResult, false));
         let frame = egui::Frame::popup(ui.style());
         let results_width = (input.rect.width() - frame.inner_margin.sum().x).max(0.0);
         let mut selected = enter.then(|| matches.first().copied()).flatten();

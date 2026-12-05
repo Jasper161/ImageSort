@@ -101,6 +101,10 @@ fn source_scan_chooses_raw_only_for_all_raw_cards() {
         }
         assert_eq!(session.photo_mode(), expected);
         assert!(!session.checking_photo_mode());
+        session.set_photo_mode(PhotoMode::JpegOnly);
+        assert_eq!(session.photo_mode(), PhotoMode::JpegOnly);
+        session.reset_photo_mode();
+        assert_eq!(session.photo_mode(), expected);
     }
 }
 
@@ -376,7 +380,7 @@ fn restart_offline_displays_a_versioned_snapshot_and_rejects_corrupt_pixels() {
         assert_eq!(session.viewed_count, 0);
         for _ in 0..2 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                session.show(ctx, true, false, None, None);
+                session.show(ctx, true, false, None);
             });
         }
         assert_eq!(session.viewed_count, usize::from(!corrupt));
@@ -479,7 +483,7 @@ fn startup_prefetches_more_than_ten_photos_without_navigation() {
             },
             |ctx| {
                 session.poll(ctx);
-                session.show(ctx, true, false, None, None);
+                session.show(ctx, true, false, None);
             },
         );
         let mut fits = session
@@ -547,7 +551,7 @@ fn repeated_arrows_request_the_landing_photo_before_prefetching_neighbors() {
                 ..Default::default()
             },
             |ctx| {
-                session.show(ctx, true, false, None, None);
+                session.show(ctx, true, false, None);
             },
         );
     };
@@ -731,6 +735,24 @@ fn metadata_sidebar_keeps_viewport_fixed_when_values_arrive() {
     assert!(loading.width() < 900.0);
     let (loaded, output) = frame(&mut session, vec![]);
     assert_eq!(loading, loaded);
+    let surface_bounds = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(surface)
+                    if surface.fill == chrome::palette(&ctx).panel
+                        && surface.corner_radius == chrome::SURFACE_RADIUS.into() =>
+                {
+                    Some(surface.rect)
+                }
+                _ => None,
+            })
+            .expect("rounded metadata surface")
+    };
+    let open_surface = surface_bounds(&output);
+    assert!(open_surface.left() > loaded.right());
+    assert!(open_surface.right() < 1080.0);
     let toggle_position = |output: &egui::FullOutput, open: bool| {
         output
             .shapes
@@ -776,6 +798,7 @@ fn metadata_sidebar_keeps_viewport_fixed_when_values_arrive() {
     click(&mut session, open_toggle);
     let (collapsed, output) = frame(&mut session, vec![]);
     assert!(collapsed.width() > loading.width() + 100.0);
+    assert!(surface_bounds(&output).height() < 40.0);
     click(&mut session, toggle_position(&output, false));
     assert_eq!(loading, frame(&mut session, vec![]).0);
 }
@@ -811,7 +834,7 @@ fn consecutive_double_clicks_toggle_zoom_while_detail_is_loading() {
                 ..Default::default()
             },
             |ctx| {
-                session.show(ctx, true, false, None, None);
+                session.show(ctx, true, false, None);
             },
         );
     };
@@ -875,7 +898,7 @@ fn filmstrip_sort_button_reverses_thumbnails_and_navigation() {
                 ..Default::default()
             },
             |ctx| {
-                session.show(ctx, true, false, None, None);
+                session.show(ctx, true, false, None);
             },
         )
         .shapes
@@ -980,7 +1003,7 @@ fn viewport_arrows_reveal_on_the_side_and_follow_the_thumbnail_order() {
                 ..Default::default()
             },
             |ctx| {
-                session.show(ctx, true, false, None, None);
+                session.show(ctx, true, false, None);
             },
         )
         .shapes
@@ -1039,15 +1062,46 @@ fn viewport_arrows_reveal_on_the_side_and_follow_the_thumbnail_order() {
 }
 
 #[test]
-fn undo_stays_next_to_skip_at_narrow_and_wide_window_sizes() {
+fn review_actions_stay_in_one_row_with_zoom_in_the_viewer() {
     let temp = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     chrome::install(&ctx);
     let path = temp.path().to_owned();
     let workers = Workers::start(path.clone(), None, ctx.clone()).unwrap();
     let mut session = Session::new(path, workers);
+    session.saved_session = Some("session".into());
+    session.scanning = false;
+    session.append_records(
+        (0..2)
+            .map(|index| {
+                Pairing::RawOnly(SourceFile {
+                    relative: format!("photo{index}.NEF").into(),
+                    kind: crate::catalog::Kind::Raw,
+                    len: 0,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                    identity: FileIdentity(1, index),
+                })
+            })
+            .collect(),
+    );
+    session.catalog_command();
+    session.go_to(0);
+    assert!(session.decision_command(1, Some(1)).is_some());
+    session.finish_decision(1, true);
+    session.snapshot = true;
+    session.preview = Some(DisplayedPreview {
+        texture: ctx.load_texture(
+            "zoom overlay fixture",
+            egui::ColorImage::filled([1, 1], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        ),
+        original: [640, 480],
+        oriented: [640, 480],
+        histogram: None,
+        metadata: Vec::new(),
+    });
 
-    for width in [520.0, 800.0, 1080.0] {
+    for width in [520.0, 800.0, 1080.0, 2548.0] {
         let mut frame = |events| {
             let mut action = None;
             let output = ctx.run(
@@ -1059,7 +1113,7 @@ fn undo_stays_next_to_skip_at_narrow_and_wide_window_sizes() {
                     events,
                     ..Default::default()
                 },
-                |ctx| action = session.show(ctx, true, false, None, Some("last-job")),
+                |ctx| action = session.show(ctx, true, true, None),
             );
             (output, action)
         };
@@ -1077,23 +1131,126 @@ fn undo_stays_next_to_skip_at_narrow_and_wide_window_sizes() {
                 })
                 .expect("toolbar label")
         };
-        let undo = label("Rückgängig");
+        let groups: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(surface)
+                    if surface.fill == chrome::palette(&ctx).inset
+                        && surface.corner_radius == chrome::SURFACE_RADIUS.into() =>
+                {
+                    Some(surface.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(groups.len(), 2, "toolbar groups at width {width}");
+        for (index, group) in groups.iter().enumerate() {
+            assert!(group.left() >= 0.0 && group.right() <= width);
+            assert!(
+                groups[..index]
+                    .iter()
+                    .all(|other| !group.intersects(*other))
+            );
+        }
+        let undo = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Path(path) if path.points.len() == 7 && path.stroke.width == 1.5 => {
+                    Some(path.points[0] + egui::vec2(3.0, 4.0))
+                }
+                _ => None,
+            })
+            .expect("undo skip icon");
         let skip = label("Überspringen");
         let keep = label("Behalten");
+        let nav = label("2 / 2");
+        let progress = label("50 %");
+        let filter = if width == 520.0 {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Path(path)
+                        if path.points.len() == 7 && path.stroke.width == 1.25 =>
+                    {
+                        Some(path.points[0] + egui::vec2(6.0, 4.5))
+                    }
+                    _ => None,
+                })
+                .expect("compact open filter")
+        } else {
+            label("Noch offen · 1")
+        };
+        let zoom = label("Einpassen");
+        let zoom_fill = chrome::translucent(chrome::palette(&ctx).histogram, 240);
+        let zoom_frame = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(surface)
+                    if surface.fill == zoom_fill
+                        && surface.corner_radius == chrome::SURFACE_RADIUS.into() =>
+                {
+                    Some(surface.rect)
+                }
+                _ => None,
+            })
+            .expect("zoom overlay frame");
         assert!(undo.x < skip.x && skip.x < keep.x && keep.x < width);
         assert!((undo.y - skip.y).abs() < 1.0 && (skip.y - keep.y).abs() < 1.0);
-        frame(vec![egui::Event::PointerMoved(undo)]);
-        let click = |pressed| egui::Event::PointerButton {
-            pos: undo,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
+        assert!(nav.x < undo.x && (skip.y - nav.y).abs() < 1.0);
+        assert!(progress.x < filter.x && filter.x < groups[0].left());
+        assert!((progress.y - nav.y).abs() < 2.0 && (filter.y - nav.y).abs() < 1.0);
+        if width == 2548.0 {
+            let summary = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.job.text.starts_with("1 von 2 entschieden")
+                            && text.galley.job.text.contains("Gespeicherter Schnappschuss") =>
+                    {
+                        Some(text.pos + text.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .expect("decision summary and snapshot status");
+            assert!(filter.x < summary.x && summary.x < groups[0].left());
+            assert!((summary.y - nav.y).abs() < 2.0);
+        }
+        assert!(zoom_frame.contains(zoom) && zoom_frame.bottom() < groups[0].top());
+        let mut click = |position| {
+            frame(vec![egui::Event::PointerMoved(position)]);
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![pointer(true)]);
+            frame(vec![pointer(false)]).1
         };
-        frame(vec![click(true)]);
+        assert!(click(label("+")).is_none());
         assert!(
-            matches!(frame(vec![click(false)]).1, Some(ReviewAction::Undo(id)) if id == "last-job"),
-            "Undo click at width {width}"
+            matches!(click(undo), Some(ReviewAction::UndoSkip)),
+            "Undo skip click at width {width}"
         );
+        if width == 520.0 {
+            assert!(click(filter).is_none());
+            assert!(click(progress).is_none());
+            assert!(egui::Popup::is_any_open(&ctx));
+            let (details, _) = frame(vec![]);
+            assert!(details.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == "Gespeicherter Schnappschuss"
+            )));
+            egui::Popup::close_all(&ctx);
+            assert!(session.open_indices.is_some());
+            session.toggle_open_filter();
+        }
+        assert!(!session.viewer.is_fit(), "Zoom click at width {width}");
     }
 }
 
@@ -1135,7 +1292,7 @@ fn arrows_leave_open_photos_only_after_the_skip_is_saved() {
                 }],
                 ..Default::default()
             },
-            |ctx| action = session.show(ctx, true, false, None, None),
+            |ctx| action = session.show(ctx, true, false, None),
         );
         action
     };
@@ -1156,6 +1313,30 @@ fn arrows_leave_open_photos_only_after_the_skip_is_saved() {
         false,
         egui::Modifiers::SHIFT,
     );
+    session.go_to(1);
+    crate::preferences::Preferences {
+        browse_only: true,
+        ..Default::default()
+    }
+    .apply_navigation(&ctx);
+    assert!(
+        press(
+            &mut session,
+            egui::Key::ArrowRight,
+            true,
+            egui::Modifiers::NONE
+        )
+        .is_none()
+    );
+    assert_eq!(session.current, Some(PhotoId(2)));
+    assert!(session.skipped.is_empty());
+    press(
+        &mut session,
+        egui::Key::ArrowRight,
+        false,
+        egui::Modifiers::NONE,
+    );
+    crate::preferences::Preferences::default().apply_navigation(&ctx);
     session.go_to(1);
     let skip_with = |key, offset, token, saved, next, session: &mut Session| {
         let current = session.current;
@@ -1267,7 +1448,7 @@ fn source_grid_keeps_the_filter_and_search_can_open_a_photo() {
                         });
                     });
                 });
-                session.show(ctx, true, false, None, None);
+                session.show(ctx, true, false, None);
             },
         )
     };
@@ -1408,7 +1589,7 @@ fn review_shortcuts_ignore_held_accept_and_let_a_skipped_photo_be_accepted() {
                 }],
                 ..Default::default()
             },
-            |ctx| match session.show(ctx, enabled, true, None, None) {
+            |ctx| match session.show(ctx, enabled, true, None) {
                 Some(ReviewAction::Keep) => accept = true,
                 Some(ReviewAction::Skip(offset)) => {
                     session.decision = Some((1, PhotoId(0), Decision::Skip, Some(offset)));
@@ -1425,6 +1606,19 @@ fn review_shortcuts_ignore_held_accept_and_let_a_skipped_photo_be_accepted() {
     assert_eq!(press(egui::Key::Enter, true, true), (false, true));
     assert_eq!(press(egui::Key::Enter, false, true), (false, true));
     assert_eq!(press(egui::Key::Enter, true, false), (false, true));
+    assert_eq!(press(egui::Key::Enter, false, true), (false, true));
+    use crate::shortcuts::{Action, Binding, Shortcuts};
+    let mut shortcuts = Shortcuts::default();
+    shortcuts
+        .set(
+            Action::Keep,
+            Binding::new(egui::Key::F2, egui::Modifiers::NONE),
+        )
+        .unwrap();
+    shortcuts.apply(&ctx);
+    assert_eq!(press(egui::Key::Enter, true, true), (false, true));
+    assert_eq!(press(egui::Key::F2, true, true), (true, true));
+    assert_eq!(press(egui::Key::F2, true, true), (false, true));
 }
 
 #[test]
@@ -1468,7 +1662,7 @@ fn right_click_opens_the_file_actions_in_the_viewer_and_filmstrip() {
                     ..Default::default()
                 },
                 |ctx| {
-                    session.show(ctx, true, false, None, None);
+                    session.show(ctx, true, false, None);
                 },
             )
         };

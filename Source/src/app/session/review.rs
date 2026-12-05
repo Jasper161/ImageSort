@@ -2,22 +2,29 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Rect, Sense};
 
-use crate::app::{photo_actions::PhotoAction, undo_button};
+use crate::app::photo_actions::PhotoAction;
 use crate::browse::OriginalFile;
 use crate::catalog::{Kind, Pairing, PhotoId};
 use crate::language::Language;
+use crate::preferences::Preferences;
+use crate::shortcuts::{Action, Binding, Shortcuts};
 use crate::ui::{self as chrome, ButtonKind};
 
 use super::Session;
 
 // Resume even if a release event is delayed or the selection reaches an end.
 const ARROW_SETTLE: Duration = Duration::from_millis(90);
+const ICON_WIDTH: f32 = 32.0;
+const GROUP_SPACING: f32 = 4.0;
+const FIT_WIDTH: f32 = 82.0;
+const ZOOM_WIDTH: f32 = 62.0;
+const POSITION_WIDTH: f32 = 88.0;
+const KEEP_WIDTH: f32 = 112.0;
 
 #[derive(Default)]
 struct ReviewActions {
     accept: bool,
     skip: bool,
-    undo: bool,
     undo_skip: bool,
     offset: isize,
     keyboard_navigation: bool,
@@ -25,13 +32,11 @@ struct ReviewActions {
     repeated_arrow: Option<egui::Key>,
     fit: bool,
     native: bool,
-    zoom: i8,
 }
 
 pub(in crate::app) enum ReviewAction {
     Keep,
     Skip(isize),
-    Undo(String),
     UndoSkip,
     Choose,
     File(PhotoAction, OriginalFile),
@@ -41,7 +46,6 @@ struct ReviewControls {
     enabled: bool,
     can_accept: bool,
     can_skip: bool,
-    can_undo: bool,
     saving: bool,
     can_undo_skip: bool,
     status: Option<&'static str>,
@@ -54,7 +58,6 @@ impl Session {
         controls_enabled: bool,
         can_accept: bool,
         status: Option<&'static str>,
-        undo_job: Option<&str>,
     ) -> Option<ReviewAction> {
         let controls_enabled = controls_enabled && (self.gallery || !self.search_open);
         let mut actions = self.keyboard_actions(ctx, controls_enabled);
@@ -62,7 +65,6 @@ impl Session {
         let saving = self.is_saving();
         let controls = ReviewControls {
             enabled: controls_enabled,
-            can_undo: controls_enabled && undo_job.is_some() && !saving,
             can_undo_skip: controls_enabled
                 && !self.catalog_pending()
                 && !saving
@@ -103,12 +105,7 @@ impl Session {
             if saving || undecided {
                 actions.offset = 0;
             }
-            (offset != 0
-                && undecided
-                && controls.can_skip
-                && !actions.accept
-                && !actions.undo
-                && !actions.undo_skip)
+            (offset != 0 && undecided && controls.can_skip && !actions.accept && !actions.undo_skip)
                 .then_some(offset)
         } else {
             None
@@ -120,11 +117,8 @@ impl Session {
         } else if actions.native {
             self.viewer.native();
         }
-        let controls_enabled = controls_enabled
-            && !actions.accept
-            && skip_offset.is_none()
-            && !actions.undo
-            && !actions.undo_skip;
+        let controls_enabled =
+            controls_enabled && !actions.accept && skip_offset.is_none() && !actions.undo_skip;
         let view_action = if self.source_grid {
             let center = std::mem::take(&mut self.center_grid);
             let (open, action) = self.show_gallery_grid(ctx, controls_enabled, center);
@@ -138,14 +132,10 @@ impl Session {
                 .flatten();
             self.poll_preview(ctx);
             self.show_metadata(ctx, controls_enabled);
-            self.show_viewport(ctx, controls_enabled, repeating, actions.zoom)
+            self.show_viewport(ctx, controls_enabled, repeating)
                 .or(filmstrip_action)
         };
-        if actions.undo
-            && let Some(id) = undo_job
-        {
-            Some(ReviewAction::Undo(id.to_owned()))
-        } else if actions.undo_skip {
+        if actions.undo_skip {
             Some(ReviewAction::UndoSkip)
         } else if actions.accept {
             Some(ReviewAction::Keep)
@@ -250,51 +240,42 @@ impl Session {
             && (self.gallery || !self.search_active(ctx))
         {
             let unfocused = ctx.memory(|memory| memory.focused().is_none());
+            let shortcuts = Shortcuts::current(ctx);
+            let browse_only = Preferences::browse_only(ctx);
             ctx.input_mut(|input| {
                 if !self.gallery {
-                    actions.undo_skip = input.events.iter().any(|event| matches!(
-                        event, egui::Event::Key { key: egui::Key::Z, pressed: true, repeat: false, modifiers, .. }
-                        if modifiers.command && !modifiers.shift && !modifiers.alt
-                    ));
-                    if actions.undo_skip {
-                        input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
-                    }
+                    actions.undo_skip = shortcuts.consume(input, Action::UndoSkip, false);
                 }
                 if self.source_grid || !unfocused || actions.undo_skip {
                     return;
                 }
                 for event in &input.events {
-                    let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { continue };
-                    if *modifiers != egui::Modifiers::NONE && *modifiers != egui::Modifiers::SHIFT {
+                    let Some(binding) = Binding::from_event(event, true) else {
                         continue;
-                    }
-                    actions.offset = match key {
-                        egui::Key::ArrowLeft => -1,
-                        egui::Key::ArrowRight => 1,
-                        _ => continue,
                     };
-                    actions.keyboard_navigation = *modifiers == egui::Modifiers::NONE;
-                    actions.repeated_arrow = repeat.then_some(*key);
-                }
-                if self.current.is_some() {
-                    for event in &input.events {
-                        if let egui::Event::Key {
-                            key,
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                            ..
-                        } = event
-                            && *modifiers == egui::Modifiers::NONE
-                        {
-                            actions.accept |= *key == egui::Key::Enter;
-                            actions.skip |= *key == egui::Key::Space;
-                            actions.fit |= *key == egui::Key::Num0;
-                            actions.native |= *key == egui::Key::Num1;
+                    for (action, offset, decides) in [
+                        (Action::Previous, -1, true),
+                        (Action::Next, 1, true),
+                        (Action::BrowsePrevious, -1, false),
+                        (Action::BrowseNext, 1, false),
+                    ] {
+                        if shortcuts.get(action) == binding {
+                            actions.offset = offset;
+                            actions.keyboard_navigation = decides && !browse_only;
+                            actions.repeated_arrow =
+                                matches!(event, egui::Event::Key { repeat: true, .. })
+                                    .then_some(binding.key);
+                            break;
                         }
                     }
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                }
+                if self.current.is_some() {
+                    if !self.gallery {
+                        actions.accept = shortcuts.consume(input, Action::Keep, false);
+                        actions.skip = shortcuts.consume(input, Action::Skip, false);
+                    }
+                    actions.fit = shortcuts.consume(input, Action::Fit, false);
+                    actions.native = shortcuts.consume(input, Action::NativeZoom, false);
                 }
             });
         }
@@ -312,202 +293,294 @@ impl Session {
         egui::TopBottomPanel::bottom("navigation")
             .frame(chrome::panel(colors.toolbar, 14, 8))
             .show(ctx, |ui| {
+                let frame = chrome::surface(ctx, colors.inset, 3, 3);
+                let padding = frame.total_margin().sum();
                 let compact = chrome::compact(ctx);
+                let position_width = if compact { 64.0 } else { POSITION_WIDTH };
+                let keep_width = if compact { 100.0 } else { KEEP_WIDTH };
+                let group_height = chrome::CONTROL_HEIGHT + padding.y;
+                let navigation_width =
+                    position_width + 2.0 * ICON_WIDTH + 2.0 * GROUP_SPACING + padding.x;
+                let skip_width = match (language, compact) {
+                    (Language::German, true) => 96.0,
+                    (Language::German, false) => 112.0,
+                    (Language::English, _) => 72.0,
+                };
+                let decision_width = if self.gallery {
+                    0.0
+                } else {
+                    ICON_WIDTH + skip_width + keep_width + 2.0 * GROUP_SPACING + padding.x
+                };
                 let (row, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), chrome::CONTROL_HEIGHT),
+                    egui::vec2(ui.available_width(), group_height),
                     Sense::hover(),
                 );
                 let edge = row.left_top() - egui::vec2(14.0, 8.0);
                 chrome::edge(ui, edge, egui::pos2(row.right() + 14.0, edge.y));
 
-                let nav_button_width = if compact { 32.0 } else { 84.0 };
-                let index_width = if compact { 50.0 } else { 88.0 };
-                let gap = ui.spacing().item_spacing.x;
-                let navigation_width = nav_button_width * 2.0 + index_width + gap * 2.0;
-                let navigation = Rect::from_center_size(
-                    row.center(),
-                    egui::vec2(navigation_width, row.height()),
-                );
-                let viewing = self.preview.is_some() && controls.enabled;
-                let view =
-                    Rect::from_min_max(row.min, egui::pos2(navigation.left() - gap, row.bottom()));
-                chrome::slot(ui, "view", view, |ui| {
-                    if self.source_grid {
-                        return;
-                    }
-                    if compact {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.spacing_mut().button_padding.x = 7.0;
-                    }
-                    actions.fit |= chrome::button(
-                        ui,
-                        viewing,
-                        ButtonKind::Toggle(self.viewer.is_fit()),
-                        if compact {
-                            language.text("Fit", "Ganz")
-                        } else {
-                            language.text("Fit", "Einpassen")
-                        },
-                        if compact { 40.0 } else { 75.0 },
-                        language.text(
-                            "Fit photo to viewer (0)",
-                            "Foto an den Betrachter anpassen (0)",
-                        ),
-                    )
-                    .clicked();
-                    actions.native |= chrome::button(
-                        ui,
-                        viewing,
-                        ButtonKind::Toggle(self.viewer.is_native()),
-                        "100%",
-                        44.0,
-                        language.text(
-                            "View at original pixel size (1)",
-                            "In Originalgröße anzeigen (1)",
-                        ),
-                    )
-                    .clicked();
-                    actions.zoom -= i8::from(
-                        chrome::button(
-                            ui,
-                            viewing,
-                            ButtonKind::Quiet,
-                            "−",
-                            23.0,
-                            language.text("Zoom out", "Verkleinern"),
-                        )
-                        .clicked(),
-                    );
-                    actions.zoom += i8::from(
-                        chrome::button(
-                            ui,
-                            viewing,
-                            ButtonKind::Quiet,
-                            "+",
-                            23.0,
-                            language.text("Zoom in", "Vergrößern"),
-                        )
-                        .clicked(),
-                    );
+                let decision_left = row.right() - decision_width;
+                let navigation_limit = if self.gallery {
+                    row.right()
+                } else {
+                    decision_left - 8.0
+                };
+                let last_navigation_left = navigation_limit - navigation_width;
+                let status_capacity = (last_navigation_left - row.left() - 8.0).max(0.0);
+                let status_reserve = status_capacity.min(if self.gallery { 80.0 } else { 320.0 });
+                let navigation_left = (row.center().x - navigation_width / 2.0)
+                    .max(row.left() + status_reserve + 8.0)
+                    .min(last_navigation_left);
+                let status =
+                    Rect::from_min_max(row.min, egui::pos2(navigation_left - 8.0, row.bottom()));
+                chrome::slot(ui, "review-status", status, |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(status));
+                    self.show_review_status(ui, controls, actions);
                 });
-
-                chrome::slot(ui, "browse", navigation, |ui| {
-                    if compact {
-                        ui.spacing_mut().button_padding.x = 7.0;
-                    }
-                    let index = self.current.and_then(|id| self.visible_position(id.0));
-                    let strip_row = index.map(|index| self.strip_position(index));
-                    if chrome::button(
-                        ui,
-                        controls.enabled && strip_row.is_some_and(|row| row > 0),
-                        ButtonKind::Secondary,
-                        if compact {
-                            "<"
-                        } else {
-                            language.text("Previous", "Zurück")
-                        },
-                        nav_button_width,
-                        language.text("Previous photo", "Vorheriges Foto"),
-                    )
-                    .clicked()
-                    {
-                        actions.offset = -1;
-                        actions.keyboard_navigation = false;
-                        actions.repeated_arrow = None;
-                    }
-                    let position = index.map_or_else(
-                        || format!("– / {}", self.visible_count()),
-                        |index| format!("{} / {}", index + 1, self.visible_count()),
-                    );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(index_width, row.height()),
-                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&position).monospace().size(12.0),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&position)
-                        },
-                    );
-                    if chrome::button(
-                        ui,
-                        controls.enabled
-                            && strip_row.is_some_and(|row| row + 1 < self.visible_count()),
-                        ButtonKind::Secondary,
-                        if compact {
-                            ">"
-                        } else {
-                            language.text("Next", "Weiter")
-                        },
-                        nav_button_width,
-                        language.text("Next photo", "Nächstes Foto"),
-                    )
-                    .clicked()
-                    {
-                        actions.offset = 1;
-                        actions.keyboard_navigation = false;
-                        actions.repeated_arrow = None;
-                    }
+                let navigation = Rect::from_min_size(
+                    egui::pos2(navigation_left, row.top()),
+                    egui::vec2(navigation_width, group_height),
+                );
+                toolbar_group(ui, "browse", navigation, frame, |ui| {
+                    self.show_browse_controls(ui, controls.enabled, actions, position_width);
                 });
 
                 if !self.gallery {
-                    let (undo_width, skip_width, keep_width) = match (language, compact) {
-                        (Language::German, true) => (92.0, 100.0, 76.0),
-                        (Language::German, false) => (100.0, 112.0, 95.0),
-                        (Language::English, true) => (58.0, 54.0, 63.0),
-                        (Language::English, false) => (72.0, 70.0, 90.0),
-                    };
-                    let width = undo_width + skip_width + keep_width + 2.0 * gap;
-                    let row = if row.right() - navigation.right() >= width + gap {
-                        row
-                    } else {
-                        ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), chrome::CONTROL_HEIGHT),
-                            Sense::hover(),
-                        )
-                        .0
-                    };
-                    let cull =
-                        Rect::from_min_max(egui::pos2(row.right() - width, row.top()), row.max);
-                    chrome::slot(ui, "cull", cull, |ui| {
-                        actions.undo = undo_button(
-                            ui,
-                            controls.can_undo,
-                            undo_width,
-                            language.text(
-                                "Undo the last import in this session",
-                                "Letzte Übernahme dieser Sitzung rückgängig machen",
-                            ),
-                        );
-                        actions.skip |= chrome::button(
-                            ui,
-                            controls.can_skip,
-                            ButtonKind::Secondary,
-                            language.text("Skip", "Überspringen"),
-                            skip_width,
-                            language.text("Skip photo (Space)", "Foto überspringen (Leertaste)"),
-                        )
-                        .clicked();
-                        actions.accept |= chrome::button(
-                            ui,
-                            controls.can_accept,
-                            ButtonKind::Primary,
-                            language.text("Keep", "Behalten"),
-                            keep_width,
-                            language.text(
-                                "Accept photo and queue it for import (Enter)",
-                                "Foto für den Import vormerken (Enter)",
-                            ),
-                        )
-                        .clicked();
+                    let decision = Rect::from_min_size(
+                        egui::pos2(decision_left, row.top()),
+                        egui::vec2(decision_width, group_height),
+                    );
+                    toolbar_group(ui, "cull", decision, frame, |ui| {
+                        if compact {
+                            ui.spacing_mut().button_padding.x = 7.0;
+                        }
+                        self.show_decision_controls(ui, controls, actions, skip_width, keep_width);
                     });
                 }
-
-                self.show_review_status(ui, controls, actions);
             });
+    }
+
+    fn show_zoom_overlay(
+        &mut self,
+        ui: &mut egui::Ui,
+        viewport: Rect,
+        enabled: bool,
+    ) -> Option<Rect> {
+        const MARGIN: f32 = 8.0;
+        let oriented = self.preview.as_ref()?.oriented;
+        let colors = chrome::palette(ui.ctx());
+        let frame = chrome::surface(ui.ctx(), chrome::translucent(colors.histogram, 240), 3, 3);
+        let size = egui::vec2(
+            FIT_WIDTH + ZOOM_WIDTH + 2.0 * ICON_WIDTH + 3.0 * GROUP_SPACING,
+            chrome::CONTROL_HEIGHT,
+        ) + frame.total_margin().sum();
+        if viewport.width() < size.x + 2.0 * MARGIN || viewport.height() < size.y + 2.0 * MARGIN {
+            return None;
+        }
+        let bounds = Rect::from_min_size(
+            viewport.left_bottom() + egui::vec2(MARGIN, -size.y - MARGIN),
+            size,
+        );
+        ui.interact(
+            bounds,
+            ui.make_persistent_id("zoom-overlay"),
+            Sense::click_and_drag(),
+        );
+        let language = Language::current(ui.ctx());
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let shortcuts = Shortcuts::current(ui.ctx());
+        let percent = self
+            .viewer
+            .zoom_percent(viewport.size(), oriented, pixels_per_point);
+        let (fit, native, steps) = toolbar_group(ui, "view", bounds, frame, |ui| {
+            let fit = chrome::button(
+                ui,
+                enabled,
+                ButtonKind::Toggle(self.viewer.is_fit()),
+                language.text("Fit", "Einpassen"),
+                FIT_WIDTH,
+                &shortcuts.hint(
+                    Action::Fit,
+                    language,
+                    language.text("Fit photo to viewer", "Foto an die Ansicht anpassen"),
+                ),
+            );
+            let zoom_out = chrome::button(
+                ui,
+                enabled,
+                ButtonKind::Quiet,
+                "−",
+                ICON_WIDTH,
+                language.text("Zoom out", "Verkleinern"),
+            );
+            let native = chrome::button(
+                ui,
+                enabled,
+                ButtonKind::Toggle(self.viewer.is_native()),
+                &format!("{percent} %"),
+                ZOOM_WIDTH,
+                &shortcuts.hint(
+                    Action::NativeZoom,
+                    language,
+                    language.text("View at original pixel size", "In Originalgröße anzeigen"),
+                ),
+            );
+            let zoom_in = chrome::button(
+                ui,
+                enabled,
+                ButtonKind::Quiet,
+                "+",
+                ICON_WIDTH,
+                language.text("Zoom in", "Vergrößern"),
+            );
+            for button in [&fit, &zoom_out, &native, &zoom_in] {
+                if button.clicked_by(egui::PointerButton::Primary) {
+                    button.surrender_focus();
+                }
+            }
+            (
+                fit.clicked(),
+                native.clicked(),
+                i8::from(zoom_in.clicked()) - i8::from(zoom_out.clicked()),
+            )
+        });
+        if fit {
+            self.zoom_to_fit();
+        } else if native {
+            self.viewer.native();
+        } else if steps != 0 {
+            self.viewer
+                .step_zoom(viewport.size(), oriented, pixels_per_point, steps);
+        }
+        if fit || native || steps != 0 {
+            ui.ctx().request_repaint();
+        }
+        Some(bounds)
+    }
+
+    fn show_browse_controls(
+        &self,
+        ui: &mut egui::Ui,
+        enabled: bool,
+        actions: &mut ReviewActions,
+        position_width: f32,
+    ) {
+        let language = Language::current(ui.ctx());
+        let shortcuts = Shortcuts::current(ui.ctx());
+        let index = self.current.and_then(|id| self.visible_position(id.0));
+        let strip_row = index.map(|index| self.strip_position(index));
+        let previous = toolbar_icon_button(
+            ui,
+            enabled && strip_row.is_some_and(|row| row > 0),
+            ToolbarIcon::Previous,
+            "",
+            ICON_WIDTH,
+            &shortcuts.hint(Action::Previous, language, Action::Previous.label(language)),
+        );
+        let position = index.map_or_else(
+            || format!("– / {}", self.visible_count()),
+            |index| format!("{} / {}", index + 1, self.visible_count()),
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(position_width, chrome::CONTROL_HEIGHT),
+            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+            |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&position).monospace().size(12.0))
+                        .truncate(),
+                )
+                .on_hover_text(&position)
+            },
+        );
+        let next = toolbar_icon_button(
+            ui,
+            enabled && strip_row.is_some_and(|row| row + 1 < self.visible_count()),
+            ToolbarIcon::Next,
+            "",
+            ICON_WIDTH,
+            &shortcuts.hint(Action::Next, language, Action::Next.label(language)),
+        );
+        if previous.clicked() || next.clicked() {
+            actions.offset = if previous.clicked() { -1 } else { 1 };
+            actions.keyboard_navigation = false;
+            actions.repeated_arrow = None;
+        }
+    }
+
+    fn show_decision_controls(
+        &self,
+        ui: &mut egui::Ui,
+        controls: &ReviewControls,
+        actions: &mut ReviewActions,
+        skip_width: f32,
+        keep_width: f32,
+    ) {
+        let language = Language::current(ui.ctx());
+        let shortcuts = Shortcuts::current(ui.ctx());
+        let undo_skip = toolbar_icon_button(
+            ui,
+            controls.can_undo_skip,
+            ToolbarIcon::UndoSkip,
+            "",
+            ICON_WIDTH,
+            &shortcuts.hint(
+                Action::UndoSkip,
+                language,
+                language.text(
+                    "Undo the last skip",
+                    "Letztes Überspringen rückgängig machen",
+                ),
+            ),
+        );
+        if undo_skip.clicked() {
+            actions.undo_skip = true;
+            if undo_skip.clicked_by(egui::PointerButton::Primary) {
+                undo_skip.surrender_focus();
+            }
+        }
+        let skip = chrome::button(
+            ui,
+            controls.can_skip,
+            ButtonKind::Outline,
+            language.text("Skip", "Überspringen"),
+            skip_width,
+            &shortcuts.hint(Action::Skip, language, Action::Skip.label(language)),
+        );
+        let keep = toolbar_icon_button(
+            ui,
+            controls.can_accept,
+            ToolbarIcon::Keep,
+            language.text("Keep", "Behalten"),
+            keep_width,
+            &shortcuts.hint(
+                Action::Keep,
+                language,
+                language.text(
+                    "Accept photo and queue it for import",
+                    "Foto für den Import vormerken",
+                ),
+            ),
+        );
+        // Focused egui buttons also receive Enter/Space independently of app shortcuts.
+        let activation_is_repeat = ui.input(|input| {
+            let mut keys = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat,
+                        ..
+                    } => Some(*repeat),
+                    _ => None,
+                })
+                .peekable();
+            keys.peek().is_some() && keys.all(|repeat| repeat)
+        });
+        actions.skip |= skip.clicked()
+            && (!activation_is_repeat || skip.clicked_by(egui::PointerButton::Primary));
+        actions.accept |= keep.clicked()
+            && (!activation_is_repeat || keep.clicked_by(egui::PointerButton::Primary));
     }
 
     fn show_review_status(
@@ -518,6 +591,37 @@ impl Session {
     ) {
         let colors = chrome::palette(ui.ctx());
         let language = Language::current(ui.ctx());
+        let width = ui.available_width();
+        let compact = width < 300.0;
+        let filter_icon = width < 195.0;
+        let total = self.format_count();
+        let (kept, skipped) = self.decision_counts();
+        let decided = kept + skipped;
+        let show_progress = self.saved_session.is_some() && total != 0;
+        let mut details = Vec::new();
+        let mut progress = String::new();
+        let mut viewed_hint = String::new();
+        if show_progress {
+            let percent = decided.saturating_mul(100) / total;
+            progress = match language {
+                Language::English => format!("{percent}%"),
+                Language::German => format!("{percent} %"),
+            };
+            let viewed = self.visible_viewed_count();
+            viewed_hint = match language {
+                Language::English => format!("{viewed} of {total} photos viewed"),
+                Language::German => format!("{viewed} von {total} Fotos angesehen"),
+            };
+            let summary = match language {
+                Language::English => {
+                    format!("{decided} of {total} decided · {kept} kept · {skipped} skipped")
+                }
+                Language::German => format!(
+                    "{decided} von {total} entschieden · {kept} behalten · {skipped} übersprungen"
+                ),
+            };
+            details.push((summary, colors.muted));
+        }
         let status = if controls.saving {
             Some((
                 language.text("Saving decision…", "Entscheidung wird gespeichert…"),
@@ -525,126 +629,217 @@ impl Session {
             ))
         } else if let Some(status) = controls.status {
             Some((status, colors.success))
-        } else if self.current.is_some_and(|id| self.skipped.contains(&id)) {
+        } else if self
+            .current
+            .is_some_and(|photo| self.skipped.contains(&photo))
+        {
             Some((language.text("Skipped", "Übersprungen"), colors.muted))
         } else {
             None
         };
-        ui.horizontal_wrapped(|ui| {
-            let total = self.format_count();
-            let (kept, skipped) = self.decision_counts();
-            let decided = kept + skipped;
-            if self.saved_session.is_some() && total != 0 {
-                let viewed = self.visible_viewed_count();
-                let fraction = decided as f32 / total as f32;
-                let percent = decided.saturating_mul(100) / total;
-                let progress = match language {
-                    Language::English => format!("{percent}%"),
-                    Language::German => format!("{percent} %"),
-                };
-                let hint = match language {
-                    Language::English => format!("{viewed} of {total} photos viewed"),
-                    Language::German => {
-                        format!("{viewed} von {total} Fotos angesehen")
-                    }
-                };
-                ui.add(
-                    egui::ProgressBar::new(fraction)
-                        .desired_width(94.0)
-                        .text(progress),
+        if let Some((status, color)) = status {
+            details.push((status.into(), color));
+        }
+        if !self.gallery
+            && let Some(kind) = self.filtered_kind()
+        {
+            let format = match kind {
+                Kind::Jpeg => language.text("JPEG only", "Nur JPEG"),
+                Kind::Raw => language.text("RAW only", "Nur RAW"),
+            };
+            details.push((format.into(), colors.muted));
+        }
+        if self.snapshot {
+            details.push((
+                language
+                    .text("Saved snapshot", "Gespeicherter Schnappschuss")
+                    .into(),
+                colors.muted,
+            ));
+        }
+        if self.scanning {
+            let scanning = if self.gallery {
+                language.text(
+                    "Loading imported photos…",
+                    "Importierte Fotos werden geladen…",
                 )
-                .on_hover_text(hint);
-                ui.weak(match language {
-                    Language::English => format!("{decided} of {total} decided · {kept} kept · {skipped} skipped"),
-                    Language::German => format!("{decided} von {total} entschieden · {kept} behalten · {skipped} übersprungen"),
-                });
-            }
-            if !self.gallery {
-                let open_only = self.open_indices.is_some();
-                let (label, count, hint) = if open_only {
-                    (
-                        language.text("All photos", "Alle Fotos"),
-                        total,
-                        language.text(
-                            "Show all photos in this format mode",
-                            "Alle Fotos in diesem Formatmodus anzeigen",
-                        ),
-                    )
+            } else if self.checking_photo_mode() {
+                language.text("Checking photo formats…", "Bildformate werden geprüft…")
+            } else {
+                language.text("Scanning…", "Wird gescannt…")
+            };
+            details.push((scanning.into(), colors.muted));
+        }
+        if self.viewer.pending {
+            details.push((
+                language
+                    .text("Loading detail…", "Details werden geladen…")
+                    .into(),
+                colors.muted,
+            ));
+        }
+        if let Some(error) = &self.viewer.detail_error {
+            details.push((error.clone(), colors.warning));
+        }
+        let has_warnings = self.warning_count > 0 || (self.gallery && !self.warnings.is_empty());
+
+        if compact {
+            ui.spacing_mut().button_padding.x = 5.0;
+            if !details.is_empty() || has_warnings {
+                let label = if has_warnings {
+                    "!"
+                } else if show_progress {
+                    &progress
                 } else {
-                    (
-                        language.text("Open only", "Noch offen"),
-                        total.saturating_sub(decided),
-                        language.text(
-                            "Show only photos without a decision",
-                            "Nur Fotos ohne Entscheidung anzeigen",
-                        ),
-                    )
+                    "…"
                 };
-                let filter = chrome::button(
-                    ui,
-                    controls.enabled && !controls.saving && total > 0,
-                    ButtonKind::Toggle(open_only),
-                    &format!("{label} · {count}"),
-                    0.0,
-                    hint,
-                );
-                if filter.clicked() {
-                    actions.toggle_open = true;
-                    if filter.clicked_by(egui::PointerButton::Primary) {
-                        filter.surrender_focus();
-                    }
-                }
-                let undo_skip = chrome::button(
-                    ui,
-                    controls.can_undo_skip,
-                    ButtonKind::Secondary,
-                    language.text("Undo skip", "Überspringen rückgängig"),
-                    0.0,
-                    language.text("Undo the last skip (Ctrl+Z)", "Letztes Überspringen rückgängig machen (Strg+Z)"),
-                );
-                if undo_skip.clicked() {
-                    actions.undo_skip = true;
-                    if undo_skip.clicked_by(egui::PointerButton::Primary) {
-                        undo_skip.surrender_focus();
-                    }
-                }
-                if let Some(kind) = self.filtered_kind() {
-                    ui.weak(match kind {
-                        Kind::Jpeg => language.text("JPEG only", "Nur JPEG"),
-                        Kind::Raw => language.text("RAW only", "Nur RAW"),
-                    });
-                }
+                self.show_review_details(ui, controls.enabled, label, 44.0, &details, &viewed_hint);
             }
-            if let Some((status, color)) = status {
-                ui.colored_label(color, status);
-            }
-            if self.snapshot {
-                ui.weak(language.text("Saved snapshot", "Gespeicherter Schnappschuss"));
-            }
-            if self.scanning {
-                ui.spinner();
-                ui.weak(if self.gallery {
+        } else if show_progress {
+            ui.add(
+                egui::ProgressBar::new(decided as f32 / total as f32)
+                    .desired_width(94.0)
+                    .text(progress),
+            )
+            .on_hover_text(&viewed_hint);
+        }
+
+        if !self.gallery {
+            let open_only = self.open_indices.is_some();
+            let (label, count, hint) = if open_only {
+                (
+                    language.text("All photos", "Alle Fotos"),
+                    total,
                     language.text(
-                        "Loading imported photos…",
-                        "Importierte Fotos werden geladen…",
-                    )
-                } else if self.checking_photo_mode() {
-                    language.text("Checking photo formats…", "Bildformate werden geprüft…")
-                } else {
-                    language.text("Scanning…", "Wird gescannt…")
-                });
-            }
-            if self.viewer.pending {
-                ui.weak(language.text("Loading detail…", "Details werden geladen…"));
-            }
-            if let Some(error) = &self.viewer.detail_error {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(error).color(colors.warning)).truncate(),
+                        "Show all photos in this format mode",
+                        "Alle Fotos in diesem Formatmodus anzeigen",
+                    ),
                 )
-                .on_hover_text(error);
+            } else {
+                (
+                    language.text("Open only", "Noch offen"),
+                    total.saturating_sub(decided),
+                    language.text(
+                        "Show only photos without a decision",
+                        "Nur Fotos ohne Entscheidung anzeigen",
+                    ),
+                )
+            };
+            let label = format!("{label} · {count}");
+            let enabled = controls.enabled && !controls.saving && total > 0;
+            let tooltip = if filter_icon {
+                format!("{label}\n{hint}")
+            } else {
+                hint.into()
+            };
+            let filter = chrome::button(
+                ui,
+                enabled,
+                ButtonKind::Toggle(open_only),
+                if filter_icon { "" } else { &label },
+                if filter_icon { ICON_WIDTH } else { 0.0 },
+                &tooltip,
+            );
+            if filter_icon {
+                filter.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        enabled,
+                        open_only,
+                        &label,
+                    )
+                });
+                let color = if !enabled {
+                    colors.muted
+                } else if open_only {
+                    colors.accent
+                } else {
+                    colors.text
+                };
+                let center = filter.rect.center();
+                let points = [
+                    (-6.0, -4.5),
+                    (6.0, -4.5),
+                    (2.0, 0.0),
+                    (2.0, 3.5),
+                    (-2.0, 5.0),
+                    (-2.0, 0.0),
+                    (-6.0, -4.5),
+                ];
+                ui.painter().add(egui::Shape::line(
+                    points
+                        .into_iter()
+                        .map(|(x, y)| center + egui::vec2(x, y))
+                        .collect(),
+                    egui::Stroke::new(1.25_f32, color),
+                ));
             }
-        });
-        self.show_scan_warnings(ui);
+            if filter.clicked() {
+                actions.toggle_open = true;
+                if filter.clicked_by(egui::PointerButton::Primary) {
+                    filter.surrender_focus();
+                }
+            }
+        }
+
+        if !compact {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let mut line = egui::text::LayoutJob::default();
+            for (index, (text, color)) in details.iter().enumerate() {
+                if index > 0 {
+                    line.append(
+                        " · ",
+                        0.0,
+                        egui::TextFormat::simple(font.clone(), colors.muted),
+                    );
+                }
+                line.append(text, 0.0, egui::TextFormat::simple(font.clone(), *color));
+            }
+            if has_warnings || ui.painter().layout_job(line.clone()).size().x > ui.available_width()
+            {
+                self.show_review_details(
+                    ui,
+                    controls.enabled,
+                    if has_warnings { "!" } else { "…" },
+                    ICON_WIDTH,
+                    &details,
+                    &viewed_hint,
+                );
+            }
+            if !details.is_empty() && ui.available_width() >= 24.0 {
+                ui.add(egui::Label::new(line).truncate());
+            }
+        }
+    }
+
+    fn show_review_details(
+        &self,
+        ui: &mut egui::Ui,
+        enabled: bool,
+        label: &str,
+        width: f32,
+        details: &[(String, Color32)],
+        viewed_hint: &str,
+    ) {
+        let language = Language::current(ui.ctx());
+        let title = language.text("Review details", "Sichtungsdetails");
+        let button = chrome::button(ui, enabled, ButtonKind::Secondary, label, width, title);
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title));
+        if button.clicked_by(egui::PointerButton::Primary) {
+            button.surrender_focus();
+        }
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_max_width(340.0);
+                for (detail, color) in details {
+                    ui.colored_label(*color, detail);
+                }
+                if !viewed_hint.is_empty() {
+                    ui.weak(viewed_hint);
+                }
+                self.show_scan_warnings(ui);
+            });
     }
 
     pub(super) fn show_scan_warnings(&self, ui: &mut egui::Ui) {
@@ -720,7 +915,6 @@ impl Session {
         ctx: &egui::Context,
         controls_enabled: bool,
         repeating: bool,
-        zoom: i8,
     ) -> Option<ReviewAction> {
         let colors = chrome::palette(ctx);
         egui::CentralPanel::default()
@@ -756,14 +950,6 @@ impl Session {
                     }
                 }
                 let image = if let Some(preview) = &self.preview {
-                    if zoom != 0 {
-                        self.viewer.step_zoom(
-                            rect.size(),
-                            preview.oriented,
-                            ctx.pixels_per_point(),
-                            zoom,
-                        );
-                    }
                     let (image, region) = self.viewer.paint(
                         ui,
                         &response,
@@ -804,6 +990,7 @@ impl Session {
                     painter.galley(rect.center() - text.size() / 2.0, text, color);
                     rect
                 };
+                let zoom_overlay = self.show_zoom_overlay(ui, rect, controls);
                 if let Some(photo) = self.current {
                     let histogram = self
                         .preview
@@ -823,7 +1010,7 @@ impl Session {
                         && rect.height() >= 48.0
                         && let Some(row) = self.filmstrip_row(photo.0)
                     {
-                        let previous = row > 0 && viewport_arrow(ui, rect, image, overlay, -1);
+                        let previous = row > 0 && viewport_arrow(ui, rect, image, zoom_overlay, -1);
                         let next = row + 1 < self.visible_count()
                             && viewport_arrow(ui, rect, image, overlay, 1);
                         let offset = isize::from(next) - isize::from(previous);
@@ -906,6 +1093,83 @@ impl Session {
     }
 }
 
+fn toolbar_group<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: Rect,
+    frame: egui::Frame,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    chrome::slot(ui, id, rect, |ui| {
+        frame
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = GROUP_SPACING;
+                contents(ui)
+            })
+            .inner
+    })
+}
+
+enum ToolbarIcon {
+    Previous,
+    Next,
+    UndoSkip,
+    Keep,
+}
+
+fn toolbar_icon_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    icon: ToolbarIcon,
+    label: &str,
+    width: f32,
+    hint: &str,
+) -> egui::Response {
+    let keep = matches!(icon, ToolbarIcon::Keep);
+    let kind = if keep {
+        ButtonKind::Keep
+    } else {
+        ButtonKind::Quiet
+    };
+    let response = chrome::button(ui, enabled, kind, label, width, hint);
+    if label.is_empty() {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, hint));
+    }
+    let colors = chrome::palette(ui.ctx());
+    let color = match (enabled, keep) {
+        (true, true) => Color32::WHITE,
+        (true, false) => colors.text,
+        (false, _) => colors.muted,
+    };
+    let center = if keep {
+        egui::pos2(response.rect.left() + 18.0, response.rect.center().y)
+    } else {
+        response.rect.center()
+    };
+    let points: &[(f32, f32)] = match icon {
+        ToolbarIcon::Previous => &[(2.0, -4.0), (-2.0, 0.0), (2.0, 4.0)],
+        ToolbarIcon::Next => &[(-2.0, -4.0), (2.0, 0.0), (-2.0, 4.0)],
+        ToolbarIcon::UndoSkip => &[
+            (-3.0, -4.0),
+            (-6.0, -1.0),
+            (-3.0, 2.0),
+            (-6.0, -1.0),
+            (2.0, -1.0),
+            (5.0, 1.0),
+            (5.0, 4.0),
+        ],
+        ToolbarIcon::Keep => &[(-4.0, 0.0), (-1.0, 3.0), (5.0, -3.0)],
+    };
+    ui.painter().add(egui::Shape::line(
+        points
+            .iter()
+            .map(|&(x, y)| center + egui::vec2(x, y))
+            .collect(),
+        egui::Stroke::new(1.5_f32, color),
+    ));
+    response
+}
+
 fn viewport_arrow(
     ui: &egui::Ui,
     viewport: Rect,
@@ -945,8 +1209,15 @@ fn viewport_arrow(
     let x = edge - direction * INSET;
     let mut bounds = Rect::from_center_size(egui::pos2(x, viewport.center().y), button_size);
     if let Some(panel) = overlay.filter(|panel| panel.intersects(bounds)) {
-        let y = (panel.bottom() + INSET).min(viewport.bottom() - INSET);
+        let y = if offset < 0 {
+            (panel.top() - INSET).max(viewport.top() + INSET)
+        } else {
+            (panel.bottom() + INSET).min(viewport.bottom() - INSET)
+        };
         bounds = Rect::from_center_size(egui::pos2(x, y), button_size);
+        if panel.intersects(bounds) {
+            return false;
+        }
     }
     let button = ui.interact(
         bounds,

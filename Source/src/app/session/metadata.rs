@@ -12,7 +12,6 @@ impl Session {
         let language = Language::current(ctx);
         self.pending_choice = None;
         let open = self.metadata_open;
-        let margin = if open { 12 } else { 6 };
         let width = if !open {
             42.0
         } else if chrome::compact(ctx) {
@@ -20,13 +19,31 @@ impl Session {
         } else {
             234.0
         };
+        let surface = if open {
+            chrome::surface(ctx, colors.panel, 9, 6).outer_margin(egui::Margin {
+                left: 4,
+                right: 8,
+                top: 8,
+                bottom: 8,
+            })
+        } else {
+            chrome::surface(ctx, colors.panel, 0, 0).outer_margin(egui::Margin {
+                left: 4,
+                right: 6,
+                top: 8,
+                bottom: 0,
+            })
+        };
         egui::SidePanel::right("photo_metadata")
             .resizable(false)
             .exact_width(width)
-            .frame(chrome::panel(colors.panel, margin, 8))
-            .show(ctx, |ui| {
-                let rect = ui.max_rect().expand2(egui::vec2(f32::from(margin), 8.0));
-                chrome::edge(ui, rect.left_top(), rect.left_bottom());
+            .frame(chrome::panel(colors.viewer, 0, 0))
+            .show(ctx, |panel| {
+                let mut surface = surface.begin(panel);
+                let ui = &mut surface.content_ui;
+                if open {
+                    ui.set_min_height(ui.available_height());
+                }
                 let (header, _) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), 32.0),
                     egui::Sense::hover(),
@@ -46,7 +63,11 @@ impl Session {
                 });
                 let toggle = chrome::collapse_toggle(
                     &mut header_ui,
-                    header.left_top() + egui::vec2(0.0, 4.0),
+                    if open {
+                        header.left_top() + egui::vec2(0.0, 4.0)
+                    } else {
+                        header.center() - egui::Vec2::splat(12.0)
+                    },
                     open,
                     hint,
                 );
@@ -59,6 +80,7 @@ impl Session {
                     ctx.request_repaint();
                 }
                 if !open {
+                    surface.end(panel);
                     return;
                 }
                 ui.painter().text(
@@ -215,6 +237,7 @@ impl Session {
                             );
                         }
                     });
+                surface.end(panel);
             });
     }
 }

@@ -68,6 +68,13 @@ impl Viewer {
         self.scale.is_none()
     }
 
+    pub fn zoom_percent(&self, viewport: Vec2, oriented: [usize; 2], pixels_per_point: f32) -> u32 {
+        let scale = self
+            .scale
+            .unwrap_or_else(|| fit_scale(viewport, as_vec(oriented) / pixels_per_point));
+        (scale * 100.0).round() as u32
+    }
+
     pub fn replace_resolution(&mut self, previous: [usize; 2], sensor: [usize; 2]) {
         if let Some(scale) = self.scale {
             let ratio = as_vec(sensor) / as_vec(previous);

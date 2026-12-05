@@ -9,6 +9,7 @@ use eframe::egui;
 
 use crate::import::FolderKind;
 use crate::language::Language;
+use crate::shortcuts::{Action, Shortcuts};
 use crate::ui::{self as chrome, ButtonKind};
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -24,6 +25,7 @@ pub(super) struct Dialog {
     history_index: usize,
     home: Option<PathBuf>,
     drives: Vec<Drive>,
+    drive_scan: Option<Receiver<Drive>>,
     recent: [Option<PathBuf>; 2],
     path: String,
     filter: String,
@@ -39,9 +41,9 @@ struct Request {
     create: bool,
 }
 
-enum Reply {
-    Drives(Vec<Drive>),
-    Directory(u64, io::Result<Directory>),
+struct Reply {
+    sequence: u64,
+    result: io::Result<Directory>,
 }
 
 struct Pending {
@@ -63,6 +65,12 @@ struct Folder {
 struct Drive {
     path: PathBuf,
     kind: DriveKind,
+}
+
+impl Drive {
+    fn is_openable(&self) -> bool {
+        fs::read_dir(&self.path).is_ok()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -102,10 +110,10 @@ impl Dialog {
     ) -> io::Result<Self> {
         let (send_request, requests) = unbounded();
         let (send_reply, replies) = unbounded();
-        let ctx = ctx.clone();
+        let worker_ctx = ctx.clone();
         thread::Builder::new()
             .name("folder-picker".into())
-            .spawn(move || browse(requests, send_reply, ctx))?;
+            .spawn(move || browse(requests, send_reply, worker_ctx))?;
 
         let home = std::env::home_dir();
         let start = initial
@@ -123,6 +131,7 @@ impl Dialog {
             history_index: 0,
             home,
             drives: Vec::new(),
+            drive_scan: None,
             recent: [
                 last_source.map(Path::to_owned),
                 last_destination.map(Path::to_owned),
@@ -134,6 +143,7 @@ impl Dialog {
             new_folder: None,
             error: None,
         };
+        dialog.refresh_drives(ctx);
         dialog.request(start, None, false);
         Ok(dialog)
     }
@@ -162,11 +172,55 @@ impl Dialog {
         }
     }
 
+    fn refresh_drives(&mut self, ctx: &egui::Context) {
+        if self.drive_scan.is_some() {
+            return;
+        }
+        let (send_drive, drives_found) = unbounded();
+        let ctx = ctx.clone();
+        if thread::Builder::new()
+            .name("folder-picker-drives".into())
+            .spawn(move || {
+                let mut candidates = drives();
+                // Publish readable local drives before probing any network mounts.
+                candidates.sort_by_key(|drive| matches!(drive.kind, DriveKind::Network));
+                for drive in candidates.into_iter().filter(Drive::is_openable) {
+                    if send_drive.send(drive).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+                drop(send_drive);
+                ctx.request_repaint();
+            })
+            .is_ok()
+        {
+            self.drives.clear();
+            self.drive_scan = Some(drives_found);
+        }
+    }
+
     fn poll(&mut self) {
+        if let Some(scan) = &self.drive_scan {
+            loop {
+                match scan.try_recv() {
+                    Ok(drive) => {
+                        let index = self
+                            .drives
+                            .partition_point(|listed| listed.path < drive.path);
+                        self.drives.insert(index, drive);
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        self.drive_scan = None;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+        }
         loop {
             match self.replies.try_recv() {
-                Ok(Reply::Drives(drives)) => self.drives = drives,
-                Ok(Reply::Directory(sequence, result)) if sequence == self.sequence => {
+                Ok(Reply { sequence, result }) if sequence == self.sequence => {
                     let Some(pending) = self.pending.take() else {
                         continue;
                     };
@@ -191,7 +245,7 @@ impl Dialog {
                         Err(error) => self.error = Some((pending.create, error.to_string())),
                     }
                 }
-                Ok(Reply::Directory(..)) => {}
+                Ok(_) => {}
                 Err(TryRecvError::Disconnected) => {
                     if let Some(pending) = self.pending.take() {
                         self.error = Some((pending.create, String::new()));
@@ -225,7 +279,7 @@ impl Dialog {
         .clamp(100.0, 462.0);
         let colors = chrome::palette(ctx);
         egui::Modal::new(egui::Id::new("folder-picker"))
-            .frame(egui::Frame::window(&ctx.style()).inner_margin(14))
+            .frame(chrome::dialog_frame(ctx, 14))
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.heading(title);
@@ -233,24 +287,18 @@ impl Dialog {
                 self.toolbar(ui, language, width);
                 ui.horizontal_top(|ui| {
                     let sidebar_width = (width * 0.24).clamp(132.0, 186.0);
-                    chrome::panel(colors.panel, 6, 6)
-                        .stroke(egui::Stroke::new(1.0_f32, colors.border))
-                        .corner_radius(6)
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(sidebar_width);
-                                self.sidebar(ui, language, height);
-                            });
+                    chrome::surface(ctx, colors.panel, 6, 6).show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(sidebar_width);
+                            self.sidebar(ui, language, height);
                         });
-                    chrome::panel(colors.inset, 6, 6)
-                        .stroke(egui::Stroke::new(1.0_f32, colors.border))
-                        .corner_radius(6)
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(ui.available_width());
-                                self.folder_list(ui, language, height);
-                            });
+                    });
+                    chrome::surface(ctx, colors.inset, 6, 6).show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            self.folder_list(ui, language, height);
                         });
+                    });
                 });
                 if self.new_folder.is_some() {
                     self.create_row(ui, language);
@@ -261,6 +309,7 @@ impl Dialog {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, language: Language, width: f32) {
+        let shortcuts = Shortcuts::current(ui.ctx());
         let creating = self.pending.as_ref().is_some_and(|pending| pending.create);
         let current = self
             .directory
@@ -269,6 +318,7 @@ impl Dialog {
         let parent = current.and_then(Path::parent);
         let mut navigation = None;
         let mut submit_path = false;
+        let mut refresh = false;
         ui.horizontal(|ui| {
             for (symbol, hint, index) in [
                 (
@@ -303,15 +353,19 @@ impl Dialog {
                 ui,
                 !creating,
                 "↻",
-                language.text("Refresh folder", "Ordner aktualisieren"),
+                language.text(
+                    "Refresh folder and drives",
+                    "Ordner und Laufwerke aktualisieren",
+                ),
             ) {
                 submit_path = true;
+                refresh = true;
             }
 
             let filter_width = (width * 0.23).clamp(92.0, 184.0);
             let path_id = ui.make_persistent_id("folder-path");
             if !creating
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::L))
+                && ui.input_mut(|input| shortcuts.consume(input, Action::FocusFolderPath, false))
             {
                 ui.memory_mut(|memory| memory.request_focus(path_id));
             }
@@ -321,20 +375,28 @@ impl Dialog {
                     !creating,
                     egui::TextEdit::singleline(&mut self.path)
                         .id(path_id)
+                        .return_key(None)
                         .hint_text(path_label)
+                        .vertical_align(egui::Align::Center)
                         .desired_width(
                             (ui.available_width() - filter_width - ui.spacing().item_spacing.x)
                                 .max(56.0),
                         )
                         .min_size(egui::vec2(0.0, chrome::CONTROL_HEIGHT)),
                 )
-                .on_hover_text(language.text("Folder path (Ctrl+L)", "Ordnerpfad (Strg+L)"));
-            submit_path |=
-                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                .on_hover_text(shortcuts.hint(Action::FocusFolderPath, language, path_label));
+            if !creating
+                && response.has_focus()
+                && ui.input_mut(|input| shortcuts.consume(input, Action::SubmitFolderPath, false))
+            {
+                response.surrender_focus();
+                submit_path = true;
+            }
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .hint_text(language.text("Filter folders", "Ordner filtern"))
+                        .vertical_align(egui::Align::Center)
                         .desired_width(filter_width)
                         .min_size(egui::vec2(0.0, chrome::CONTROL_HEIGHT)),
                 )
@@ -357,6 +419,9 @@ impl Dialog {
             self.request(path, None, false);
         } else if let Some((path, index)) = navigation {
             self.request(path, index, false);
+        }
+        if refresh {
+            self.refresh_drives(ui.ctx());
         }
     }
 
@@ -501,6 +566,7 @@ impl Dialog {
     }
 
     fn create_row(&mut self, ui: &mut egui::Ui, language: Language) {
+        let shortcuts = Shortcuts::current(ui.ctx());
         let can_create = self.current_directory().is_some();
         let Some(name) = &mut self.new_folder else {
             return;
@@ -509,14 +575,19 @@ impl Dialog {
         ui.horizontal(|ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(name)
+                    .return_key(None)
                     .hint_text(language.text("New folder name", "Name des neuen Ordners"))
+                    .vertical_align(egui::Align::Center)
                     .desired_width((ui.available_width() - 102.0).max(60.0))
                     .min_size(egui::vec2(0.0, chrome::CONTROL_HEIGHT)),
             );
             let valid = can_create && valid_folder_name(name);
-            create = valid
-                && field.lost_focus()
-                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if field.has_focus()
+                && ui.input_mut(|input| shortcuts.consume(input, Action::CreateFolder, false))
+            {
+                field.surrender_focus();
+                create = valid;
+            }
             create |= chrome::button(
                 ui,
                 valid,
@@ -761,10 +832,6 @@ fn valid_folder_name(name: &str) -> bool {
 }
 
 fn browse(requests: Receiver<Request>, replies: Sender<Reply>, ctx: egui::Context) {
-    if replies.send(Reply::Drives(drives())).is_err() {
-        return;
-    }
-    ctx.request_repaint();
     while let Ok(mut request) = requests.recv() {
         // Keep only the latest navigation if the user moved on during a slow listing.
         while let Ok(newer) = requests.try_recv() {
@@ -772,7 +839,10 @@ fn browse(requests: Receiver<Request>, replies: Sender<Reply>, ctx: egui::Contex
         }
         let result = read_directory(&request.path, request.create);
         if replies
-            .send(Reply::Directory(request.sequence, result))
+            .send(Reply {
+                sequence: request.sequence,
+                result,
+            })
             .is_err()
         {
             break;
@@ -913,6 +983,26 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(dialog.pending.is_none(), "directory listing did not finish");
+    }
+
+    #[test]
+    fn drive_availability_accepts_empty_directories_and_rejects_unopenable_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty = temp.path().join("empty");
+        let file = temp.path().join("file");
+        fs::create_dir(&empty).unwrap();
+        fs::write(&file, []).unwrap();
+
+        let openable = |path| {
+            Drive {
+                path,
+                kind: DriveKind::Removable,
+            }
+            .is_openable()
+        };
+        assert!(openable(empty));
+        assert!(!openable(file));
+        assert!(!openable(temp.path().join("missing")));
     }
 
     #[test]
