@@ -6,16 +6,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, bounded, select_biased, unbounded};
 use serde::{Deserialize, Serialize};
 
 use crate::browse::Key;
 use crate::catalog::SourceFile;
+use crate::preferences::PreviewCacheLimit;
 use crate::preview::{
     EXIF_FIELDS, MAX_FIT_BYTES, PixelRegion, Preview, Representation, opaque_jpeg_image,
 };
 
-const DISK_BUDGET: u64 = 2 << 30;
 const ENTRY_LIMIT: usize = 2048;
 const HEADER_LIMIT: usize = 64 << 10;
 // Bump the directory version when the fit output or on-disk format changes.
@@ -25,6 +25,7 @@ const STAGING: &str = "writing.tmp";
 pub struct DiskCache {
     directory: PathBuf,
     requests: Option<Sender<Save>>,
+    limits: Sender<u64>,
     worker: Option<JoinHandle<()>>,
     index: Arc<Index>,
 }
@@ -37,28 +38,44 @@ struct Save {
 #[derive(Default)]
 struct Index {
     entries: Mutex<Option<HashMap<String, SystemTime>>>,
+    used_bytes: Mutex<Option<u64>>,
     ready: Condvar,
 }
 
 impl DiskCache {
-    pub fn start_default() -> Option<Arc<Self>> {
-        Self::start(cache_directory()?).ok()
+    pub fn start_default(limit: PreviewCacheLimit) -> Option<Arc<Self>> {
+        Self::start_with_limit(cache_directory()?, limit).ok()
     }
 
+    #[cfg(test)]
     pub(crate) fn start(directory: PathBuf) -> io::Result<Arc<Self>> {
+        Self::start_with_limit(directory, PreviewCacheLimit::default())
+    }
+
+    fn start_with_limit(directory: PathBuf, limit: PreviewCacheLimit) -> io::Result<Arc<Self>> {
         let (requests, receiver) = bounded(2);
+        let (limits, limit_changes) = unbounded();
         let target = directory.clone();
         let index = Arc::new(Index::default());
         let lookup = index.clone();
         let worker = thread::Builder::new()
             .name("preview-cache-writer".into())
-            .spawn(move || write_queue(&target, receiver, &lookup))?;
+            .spawn(move || write_queue(&target, receiver, limit_changes, limit, &lookup))?;
         Ok(Arc::new(Self {
             directory,
             requests: Some(requests),
+            limits,
             worker: Some(worker),
             index,
         }))
+    }
+
+    pub fn set_limit(&self, limit: PreviewCacheLimit) {
+        let _ = self.limits.send(limit.bytes());
+    }
+
+    pub fn used_bytes(&self) -> Option<u64> {
+        *self.index.used_bytes.lock().unwrap()
     }
 
     pub fn directory(&self) -> &Path {
@@ -296,12 +313,19 @@ struct Writer<'a> {
     directory: &'a Path,
     entries: HashMap<String, Entry>,
     bytes: u64,
+    budget: u64,
     changes: Vec<(String, Option<SystemTime>)>,
     _lock: File,
 }
 
-fn write_queue(directory: &Path, receiver: Receiver<Save>, index: &Index) {
-    let writer = Writer::open(directory);
+fn write_queue(
+    directory: &Path,
+    receiver: Receiver<Save>,
+    limits: Receiver<u64>,
+    limit: PreviewCacheLimit,
+    index: &Index,
+) {
+    let writer = Writer::open(directory, limit.bytes());
     let publish = |writer: Option<&Writer<'_>>| {
         *index.entries.lock().unwrap() = Some(
             writer
@@ -311,14 +335,25 @@ fn write_queue(directory: &Path, receiver: Receiver<Save>, index: &Index) {
                 .collect(),
         );
         index.ready.notify_all();
+        *index.used_bytes.lock().unwrap() = writer.map(|writer| writer.bytes);
     };
     publish(writer.as_ref().ok());
     let Ok(mut writer) = writer else {
         return;
     };
     writer.changes.clear();
-    for save in receiver {
-        let _ = writer.save(save);
+    loop {
+        select_biased! {
+            recv(limits) -> limit => {
+                let Ok(limit) = limit else { break };
+                writer.budget = limit;
+                let _ = writer.prune(0, 0);
+            }
+            recv(receiver) -> save => {
+                let Ok(save) = save else { break };
+                let _ = writer.save(save);
+            }
+        }
         if !writer.changes.is_empty() {
             let mut entries = index.entries.lock().unwrap();
             let entries = entries.as_mut().expect("published cache index");
@@ -330,11 +365,12 @@ fn write_queue(directory: &Path, receiver: Receiver<Save>, index: &Index) {
                 }
             }
         }
+        *index.used_bytes.lock().unwrap() = Some(writer.bytes);
     }
 }
 
 impl<'a> Writer<'a> {
-    fn open(directory: &'a Path) -> io::Result<Self> {
+    fn open(directory: &'a Path, budget: u64) -> io::Result<Self> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(target_os = "linux")]
         {
@@ -375,6 +411,7 @@ impl<'a> Writer<'a> {
             directory,
             entries,
             bytes,
+            budget,
             changes: Vec::new(),
             _lock: lock,
         };
@@ -383,7 +420,7 @@ impl<'a> Writer<'a> {
     }
 
     fn prune(&mut self, incoming_bytes: u64, incoming_entries: usize) -> io::Result<()> {
-        while self.bytes + incoming_bytes > DISK_BUDGET
+        while self.bytes + incoming_bytes > self.budget
             || self.entries.len() + incoming_entries > ENTRY_LIMIT
         {
             let name = self
@@ -448,6 +485,9 @@ impl<'a> Writer<'a> {
             return Ok(());
         }
         let bytes = (4 + header.len() + pixels.len()) as u64;
+        if bytes > self.budget {
+            return Ok(());
+        }
         self.prune(bytes, 1)?;
         let staging = self.directory.join(STAGING);
         let written = (|| {
@@ -477,7 +517,7 @@ impl<'a> Writer<'a> {
 
 #[test]
 fn disk_quota_evicts_the_oldest_entry_first() {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let directory = tempfile::tempdir().unwrap();
     let old = directory.path().join(format!("{}.fit", "0".repeat(64)));
@@ -488,9 +528,20 @@ fn disk_quota_evicts_the_oldest_entry_first() {
         file.set_modified(SystemTime::now() - Duration::from_secs(age_in_seconds))
             .unwrap();
     }
-    let mut writer = Writer::open(directory.path()).unwrap();
-    writer.prune(DISK_BUDGET - 10, 1).unwrap();
+    let cache = DiskCache::start(directory.path().to_owned()).unwrap();
+    let wait_for_bytes = |expected| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while cache.used_bytes() != Some(expected) {
+            assert!(
+                Instant::now() < deadline,
+                "cache never reported {expected} bytes"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for_bytes(20);
+    cache.limits.send(10).unwrap();
+    wait_for_bytes(10);
     assert!(!old.exists());
     assert!(recent.is_file());
-    assert_eq!(writer.bytes, 10);
 }

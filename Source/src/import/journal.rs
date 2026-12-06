@@ -10,6 +10,7 @@ use super::model::{Folder, Job};
 use super::review::{Decision, PhotoReview, Review, ReviewLayout};
 use crate::catalog::Pairing;
 use crate::language::Language;
+use crate::shortcuts::Shortcuts;
 use crate::theme::Theme;
 
 pub struct Journal {
@@ -79,7 +80,14 @@ impl Journal {
                  id INTEGER PRIMARY KEY CHECK(id = 1),
                  language TEXT NOT NULL,
                  ram_saving INTEGER CHECK(ram_saving IN (0, 1)),
-                 theme TEXT NOT NULL DEFAULT 'classic'
+                 theme TEXT NOT NULL DEFAULT 'classic',
+                 shortcuts TEXT NOT NULL DEFAULT '{}',
+                 preferences TEXT NOT NULL DEFAULT '{}'
+             );
+             CREATE TABLE IF NOT EXISTS window_state (
+                 id INTEGER PRIMARY KEY CHECK(id = 1),
+                 width INTEGER NOT NULL,
+                 height INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS review_sessions (
                  id TEXT PRIMARY KEY,
@@ -124,6 +132,14 @@ impl Journal {
                 "theme",
                 "ALTER TABLE app_settings ADD COLUMN theme TEXT NOT NULL DEFAULT 'classic'",
             ),
+            (
+                "shortcuts",
+                "ALTER TABLE app_settings ADD COLUMN shortcuts TEXT NOT NULL DEFAULT '{}'",
+            ),
+            (
+                "preferences",
+                "ALTER TABLE app_settings ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'",
+            ),
         ] {
             let exists = db
                 .query_row(
@@ -142,7 +158,7 @@ impl Journal {
     pub fn settings(&self) -> io::Result<Settings> {
         self.db
             .query_row(
-                "SELECT language, ram_saving, theme FROM app_settings WHERE id=1",
+                "SELECT language, ram_saving, theme, shortcuts, preferences FROM app_settings WHERE id=1",
                 [],
                 |row| {
                     let language: String = row.get(0)?;
@@ -151,6 +167,8 @@ impl Journal {
                         language: Language::from_code(&language).unwrap_or_default(),
                         ram_saving: row.get(1)?,
                         theme: Theme::from_code(&theme).unwrap_or_default(),
+                        shortcuts: Shortcuts::decode(&row.get::<_, String>(3)?),
+                        preferences: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
                     })
                 },
             )
@@ -162,17 +180,43 @@ impl Journal {
     pub fn save_settings(&self, settings: Settings) -> io::Result<()> {
         self.db
             .execute(
-                "INSERT INTO app_settings (id, language, ram_saving, theme)
-                 VALUES (1, ?1, ?2, ?3)
+                "INSERT INTO app_settings (id, language, ram_saving, theme, shortcuts, preferences)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(id) DO UPDATE SET
                     language=excluded.language,
                     ram_saving=excluded.ram_saving,
-                    theme=excluded.theme",
+                    theme=excluded.theme,
+                    shortcuts=excluded.shortcuts,
+                    preferences=excluded.preferences",
                 params![
                     settings.language.code(),
                     settings.ram_saving,
                     settings.theme.code(),
+                    settings.shortcuts.encode()?,
+                    serde_json::to_string(&settings.preferences)?,
                 ],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn window_size(&self) -> io::Result<Option<[u32; 2]>> {
+        self.db
+            .query_row(
+                "SELECT width, height FROM window_state WHERE id=1",
+                [],
+                |row| Ok([row.get(0)?, row.get(1)?]),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn save_window_size(&self, [width, height]: [u32; 2]) -> io::Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO window_state (id, width, height) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET width=excluded.width, height=excluded.height",
+                params![width, height],
             )
             .map_err(sql)?;
         Ok(())

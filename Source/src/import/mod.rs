@@ -24,6 +24,8 @@ use eframe::egui;
 
 use crate::catalog::{Pairing, SourceFile};
 use crate::language::Language;
+use crate::preferences::Preferences;
+use crate::shortcuts::Shortcuts;
 use crate::source::{Root, validate};
 use crate::source_io::{SourceAccess, with_permit};
 use crate::theme::Theme;
@@ -34,6 +36,7 @@ const SOURCE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FolderKind {
     Source,
+    SwitchSource,
     ReconnectSource,
     NewSource,
     Destination,
@@ -44,6 +47,8 @@ pub struct Settings {
     pub language: Language,
     pub ram_saving: Option<bool>,
     pub theme: Theme,
+    pub shortcuts: Shortcuts,
+    pub preferences: Preferences,
 }
 
 pub enum Command {
@@ -51,7 +56,10 @@ pub enum Command {
     SaveSettings(Settings),
     PauseSource,
     ResumeSource,
-    Flush(Sender<()>),
+    Flush {
+        ack: Sender<()>,
+        window_size: Option<[u32; 2]>,
+    },
     Folder(FolderKind, PathBuf),
     Accept {
         token: u64,
@@ -89,9 +97,11 @@ pub enum Event {
         last_destination: Option<PathBuf>,
         destination: Option<Folder>,
         settings: Settings,
+        window_size: Option<[u32; 2]>,
     },
     SettingsSaved(Result<Settings, String>),
     NoSavedSource,
+    SourceUnchanged,
     ReviewOpened(Review, Option<Arc<SourceAccess>>),
     SourceConnected(Folder, Arc<SourceAccess>, bool),
     SourceDisconnected,
@@ -205,6 +215,7 @@ impl Coordinator {
         }
         let jobs = journal.list()?;
         let settings = journal.settings()?;
+        let window_size = journal.window_size()?;
         // Older journals only recorded destinations on import jobs.
         let saved_destination = journal.last_destination()?;
         let last_destination = saved_destination
@@ -233,6 +244,7 @@ impl Coordinator {
             last_destination,
             destination: this.destination.clone(),
             settings,
+            window_size,
         });
         let (updates, worker) = bounded(2);
         let reconnect = tick(Duration::from_millis(100));
@@ -287,7 +299,12 @@ impl Coordinator {
                     .map_err(|error| error.to_string());
                 self.emit(Event::SettingsSaved(result));
             }
-            Command::Flush(ack) => {
+            Command::Flush { ack, window_size } => {
+                if let Some(size) = window_size
+                    && let Err(error) = self.journal.save_window_size(size)
+                {
+                    self.emit(Event::Error(error.to_string()));
+                }
                 let _ = ack.send(());
             }
             Command::PauseSource => {
@@ -336,7 +353,14 @@ impl Coordinator {
                             self.emit(Event::Folder(kind, Ok(folder)));
                             Ok(())
                         }
-                        FolderKind::Source | FolderKind::ReconnectSource
+                        FolderKind::SwitchSource
+                            if self.connected
+                                && self.source.as_ref().is_some_and(|active| active.same_location(&folder)) =>
+                        {
+                            self.emit(Event::SourceUnchanged);
+                            Ok(())
+                        }
+                        FolderKind::Source | FolderKind::SwitchSource | FolderKind::ReconnectSource
                             if self.source.is_some()
                                 && (!self.connected || kind == FolderKind::ReconnectSource) =>
                         {

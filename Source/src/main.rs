@@ -8,8 +8,10 @@ mod file_depth;
 mod import;
 mod language;
 mod memory;
+mod preferences;
 mod preview;
 mod preview_disk;
+mod shortcuts;
 mod source;
 mod source_io;
 mod theme;
@@ -18,6 +20,8 @@ mod viewer;
 mod workers;
 
 use eframe::egui;
+
+const MIN_WINDOW_SIZE: [f32; 2] = [520.0, 360.0];
 
 fn main() -> eframe::Result {
     let icon = image::load_from_memory_with_format(
@@ -34,8 +38,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
+            .with_decorations(false)
             .with_inner_size([1080.0, 760.0])
-            .with_min_inner_size([520.0, 360.0])
+            .with_min_inner_size(MIN_WINDOW_SIZE)
             .with_icon(icon.clone()),
         ..Default::default()
     };

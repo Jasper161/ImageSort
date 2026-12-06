@@ -77,7 +77,7 @@ impl HistogramOverlay {
         let painter = panel.painter().clone();
         painter.rect(
             bounds,
-            7.0,
+            chrome::SURFACE_RADIUS,
             chrome::translucent(colors.histogram, 226),
             Stroke::new(1.0_f32, colors.border),
             egui::StrokeKind::Inside,

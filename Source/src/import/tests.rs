@@ -1319,25 +1319,48 @@ fn a_replaced_photo_has_no_old_review_state_but_keeps_its_import_history() {
 fn the_coordinator_saves_all_settings_across_restarts() {
     use super::{Command, Event, Settings};
     use crate::language::Language;
+    use crate::preferences::{Preferences, PreviewCacheLimit};
+    use crate::shortcuts::{Action, Binding, Shortcuts};
     use crate::theme::Theme;
+    use eframe::egui;
 
     let fixture = Fixture::new();
+    let mut shortcuts = Shortcuts::default();
+    shortcuts
+        .set(
+            Action::Keep,
+            Binding::new(egui::Key::F2, egui::Modifiers::NONE),
+        )
+        .unwrap();
     assert_eq!(fixture.open().settings().unwrap(), Settings::default());
     for settings in [
         Settings {
             language: Language::English,
             ram_saving: None,
-            theme: Theme::Codex,
+            theme: Theme::Gray,
+            shortcuts,
+            preferences: Preferences {
+                browse_only: true,
+                start_on_home: true,
+                remember_window_size: true,
+                preview_cache: PreviewCacheLimit::GiB4,
+            },
         },
         Settings {
             language: Language::German,
             ram_saving: Some(true),
             theme: Theme::Light,
+            ..Settings::default()
         },
         Settings {
             language: Language::English,
             ram_saving: Some(false),
             theme: Theme::Classic,
+            ..Settings::default()
+        },
+        Settings {
+            theme: Theme::BlackOrange,
+            ..Settings::default()
         },
         Settings::default(),
     ] {
@@ -1349,6 +1372,19 @@ fn the_coordinator_saves_all_settings_across_restarts() {
         });
         assert_eq!(fixture.open().settings().unwrap(), settings);
     }
+    fixture.with_coordinator(|commands, _, _| {
+        let (ack, result) = crossbeam_channel::bounded(1);
+        commands
+            .send(Command::Flush {
+                ack,
+                window_size: Some([1100, 620]),
+            })
+            .unwrap();
+        result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+    });
+    assert_eq!(fixture.open().window_size().unwrap(), Some([1100, 620]));
 }
 
 #[test]
@@ -1548,6 +1584,38 @@ fn coordinator_restores_the_last_valid_source_across_restarts() {
             matches!(next_event(events), Event::ReviewOpened(review, Some(_))
             if review.folder.identity == saved.identity && review.folder.path == saved.path)
         );
+    });
+}
+
+#[test]
+fn selecting_the_open_source_keeps_its_connection_until_rescan_or_switch() {
+    use super::{Command, Event, FolderKind};
+
+    let fixture = Fixture::new();
+    fixture.with_coordinator(|commands, events, _| {
+        let choose = |kind, path| commands.send(Command::Folder(kind, path)).unwrap();
+
+        choose(FolderKind::Source, fixture.source.clone());
+        let Event::ReviewOpened(_, Some(access)) = next_event(events) else {
+            panic!("expected the source to open");
+        };
+        choose(FolderKind::SwitchSource, fixture.source.join("DCIM/.."));
+        assert!(matches!(next_event(events), Event::SourceUnchanged));
+        assert!(access.is_open());
+
+        choose(FolderKind::Source, fixture.source.clone());
+        let Event::ReviewOpened(_, Some(rescanned)) = next_event(events) else {
+            panic!("expected a rescan to reopen the source");
+        };
+        assert!(!access.is_open());
+
+        choose(FolderKind::SwitchSource, fixture.target.clone());
+        let target = Folder::read(&fixture.target).unwrap();
+        assert!(matches!(
+            next_event(events),
+            Event::ReviewOpened(review, Some(_)) if review.folder.same_location(&target)
+        ));
+        assert!(!rescanned.is_open());
     });
 }
 

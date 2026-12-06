@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use eframe::egui::{self, Rect, Sense, Vec2};
+use eframe::egui::{self, Rect, Sense};
 
 use crate::import::{
     Command, Event, Folder, FolderKind, Importer, Job, Progress, Review, ReviewWrite, Settings,
@@ -13,6 +12,7 @@ use crate::import::{
 };
 use crate::language::Language;
 use crate::preview_disk::DiskCache;
+use crate::shortcuts::Action;
 #[cfg(test)]
 use crate::source::FileIdentity;
 use crate::source_io::SourceAccess;
@@ -20,10 +20,13 @@ use crate::ui::{self as chrome, ButtonKind};
 use crate::workers::Workers;
 
 mod folder_drop;
+mod folder_picker;
 mod gallery;
 mod photo_actions;
 mod session;
 mod settings;
+mod title_bar;
+mod welcome;
 
 use self::gallery::Gallery;
 use self::photo_actions::PhotoTask;
@@ -65,19 +68,13 @@ struct Transfers {
     jobs: Vec<Job>,
     counts: TransferCounts,
     needs_originals: HashMap<u64, usize>,
-    acceptance_order: HashMap<String, Vec<String>>,
 }
 
 impl Transfers {
     fn initial(mut jobs: Vec<Job>) -> Self {
         let mut counts = TransferCounts::default();
         let mut needs_originals = HashMap::new();
-        let mut acceptance_order = HashMap::<String, Vec<String>>::new();
         for job in &jobs {
-            acceptance_order
-                .entry(job.source.session_key())
-                .or_default()
-                .push(job.id.clone());
             *counts.count_mut(job.state) += 1;
             if job.needs_source() {
                 *needs_originals.entry(job.source.identity.0).or_default() += 1;
@@ -88,7 +85,6 @@ impl Transfers {
             jobs,
             counts,
             needs_originals,
-            acceptance_order,
         }
     }
 
@@ -110,10 +106,6 @@ impl Transfers {
                 self.subtract(&previous);
             }
             Err(index) => {
-                self.acceptance_order
-                    .entry(job.source.session_key())
-                    .or_default()
-                    .push(job.id.clone());
                 self.jobs.insert(index, job);
             }
         }
@@ -131,27 +123,21 @@ impl Transfers {
     fn remove(&mut self, id: &str) -> Option<Job> {
         let job = self.jobs.remove(self.find(id).ok()?);
         self.subtract(&job);
-        if let Some(order) = self.acceptance_order.get_mut(&job.source.session_key()) {
-            order.retain(|accepted| accepted != id);
-        }
         Some(job)
-    }
-
-    fn latest(&self, session: &str) -> Option<&Job> {
-        let id = self.acceptance_order.get(session)?.last()?;
-        self.find(id).ok().map(|index| &self.jobs[index])
     }
 }
 
 pub struct ImageSort {
     maximize_on_start: bool,
+    window_size: Option<[u32; 2]>,
+    startup: welcome::Startup,
     settings: Settings,
     ram_saving: bool,
     settings_pending: bool,
     settings_dialog: Option<settings::Dialog>,
     undo_confirm: Option<String>,
     logo: egui::TextureHandle,
-    picker: Option<(FolderKind, Receiver<Option<PathBuf>>)>,
+    picker: Option<folder_picker::Dialog>,
     folder_drop: folder_drop::FolderDrop,
     photo_task: Option<PhotoTask>,
     validating: bool,
@@ -198,8 +184,11 @@ impl ImageSort {
             Ok(importer) => (Some(importer), None),
             Err(error) => (None, Some(error.to_string())),
         };
+        let fallback = importer.is_none();
         let mut app = Self {
-            maximize_on_start: true,
+            maximize_on_start: fallback,
+            window_size: None,
+            startup: welcome::Startup::Restoring,
             settings: Settings::default(),
             ram_saving: crate::memory::default_ram_saving(),
             settings_pending: false,
@@ -215,7 +204,11 @@ impl ImageSort {
             session: None,
             tab: Tab::Review,
             gallery: Gallery::default(),
-            disk_cache: DiskCache::start_default(),
+            disk_cache: if fallback {
+                DiskCache::start_default(Default::default())
+            } else {
+                None
+            },
             error,
             importer,
             source: None,
@@ -232,74 +225,44 @@ impl ImageSort {
             sequence: 0,
         };
         app.validating = app.send(Command::RestoreSource);
+        if !app.validating {
+            app.startup.restored(false, false);
+        }
         app
     }
 
-    fn pick_folder(&mut self, kind: FolderKind, ctx: &egui::Context, frame: &eframe::Frame) {
-        let language = self.settings.language;
-        let title = match kind {
-            FolderKind::Source | FolderKind::ReconnectSource | FolderKind::NewSource => {
-                language.text("Choose a photo source", "Fotoquelle wählen")
-            }
-            FolderKind::Destination => {
-                language.text("Choose an import destination", "Importziel wählen")
-            }
-        };
-        let dialog = rfd::FileDialog::new()
-            .set_title(title)
-            .set_can_create_directories(kind == FolderKind::Destination)
-            .set_parent(frame);
-        let (sender, receiver) = bounded(1);
-        let ctx = ctx.clone();
-        let last_destination = if kind == FolderKind::Destination {
-            self.last_destination.clone()
+    fn pick_source(&mut self, ctx: &egui::Context) {
+        let kind = if self.session.as_ref().is_some_and(Session::connected) {
+            FolderKind::SwitchSource
+        } else if self.session.is_some() && self.importer.is_some() {
+            FolderKind::ReconnectSource
         } else {
-            None
+            FolderKind::Source
         };
-        match thread::Builder::new()
-            .name("folder-picker".into())
-            .spawn(move || {
-                let directory = last_destination
-                    .as_deref()
-                    .map(|path| path.parent().unwrap_or(path))
-                    .filter(|path| path.is_dir());
-                let dialog = if let Some(directory) = directory {
-                    dialog.set_directory(directory)
-                } else {
-                    dialog
-                };
-                let _ = sender.try_send(dialog.pick_folder());
-                ctx.request_repaint();
-            }) {
-            Ok(_) => self.picker = Some((kind, receiver)),
-            Err(error) => self.error = Some(error.to_string()),
-        }
+        self.pick_folder(kind, ctx);
     }
 
-    fn poll_picker(&mut self, ctx: &egui::Context) {
-        let Some((kind, picker)) = &self.picker else {
-            return;
+    fn pick_folder(&mut self, kind: FolderKind, ctx: &egui::Context) {
+        let source = self.session.as_ref();
+        let initial = match kind {
+            FolderKind::Destination => self
+                .destination
+                .as_ref()
+                .map(|folder| folder.path.as_path()),
+            FolderKind::Source | FolderKind::SwitchSource => source
+                .filter(|session| session.connected())
+                .map(Session::path),
+            FolderKind::ReconnectSource | FolderKind::NewSource => None,
         };
-        let kind = *kind;
-        match picker.try_recv() {
-            Ok(Some(path)) => {
-                self.picker = None;
-                self.choose_folder(kind, path, ctx);
-            }
-            Ok(None) => self.picker = None,
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.picker = None;
-                self.error = Some(
-                    self.settings
-                        .language
-                        .text(
-                            "The source folder picker closed unexpectedly.",
-                            "Die Ordnerauswahl wurde unerwartet geschlossen.",
-                        )
-                        .into(),
-                );
-            }
+        match folder_picker::Dialog::new(
+            ctx,
+            kind,
+            initial,
+            source.map(Session::path),
+            self.last_destination.as_deref(),
+        ) {
+            Ok(dialog) => self.picker = Some(dialog),
+            Err(error) => self.error = Some(error.to_string()),
         }
     }
 
@@ -335,7 +298,16 @@ impl ImageSort {
     }
 
     fn open_folder(&mut self, kind: FolderKind, path: PathBuf, ctx: &egui::Context) {
-        if self.importer.is_none() && kind == FolderKind::Source {
+        if self.importer.is_none() && matches!(kind, FolderKind::Source | FolderKind::SwitchSource)
+        {
+            if kind == FolderKind::SwitchSource
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.connected() && session.path() == path)
+            {
+                return;
+            }
             match Workers::start_bound(
                 path.clone(),
                 None,
@@ -509,14 +481,23 @@ impl ImageSort {
         }
     }
 
-    fn finish_close(&mut self, ctx: &egui::Context) -> bool {
-        if !self.close_ready
-            && (self.session.is_some() || self.settings_pending)
-            && self.importer.is_some()
-            && ctx.input(|input| input.viewport().close_requested())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing.get_or_insert_with(Instant::now);
+    fn finish_close(&mut self, ctx: &egui::Context, title_bar_close: bool) -> bool {
+        let native_close = ctx.input(|input| input.viewport().close_requested());
+        if native_close || title_bar_close {
+            if !self.close_ready
+                && (self.session.is_some()
+                    || self.settings_pending
+                    || self.settings.preferences.remember_window_size)
+                && self.importer.is_some()
+            {
+                if native_close {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                self.closing.get_or_insert_with(Instant::now);
+            } else if title_bar_close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return true;
+            }
         }
         let Some(since) = self.closing else {
             return false;
@@ -552,7 +533,14 @@ impl ImageSort {
                 && let Some(importer) = &self.importer
             {
                 let (ack, receiver) = bounded(1);
-                if importer.commands.try_send(Command::Flush(ack)).is_ok() {
+                let window_size = self
+                    .window_size
+                    .filter(|_| self.settings.preferences.remember_window_size);
+                if importer
+                    .commands
+                    .try_send(Command::Flush { ack, window_size })
+                    .is_ok()
+                {
                     self.close_barrier = Some(receiver);
                 }
             }
@@ -573,6 +561,14 @@ impl ImageSort {
                     self.importer = None;
                     self.validating = false;
                     self.settings_pending = false;
+                    if self.startup == welcome::Startup::Restoring {
+                        self.startup.restored(false, false);
+                        self.restore_window(ctx, None);
+                        if self.disk_cache.is_none() {
+                            self.disk_cache =
+                                DiskCache::start_default(self.settings.preferences.preview_cache);
+                        }
+                    }
                     if let Some(session) = &mut self.session {
                         session.cancel_acceptance();
                     }
@@ -608,11 +604,14 @@ impl ImageSort {
                 last_destination,
                 destination,
                 settings,
+                window_size,
             } => {
                 self.transfers = Transfers::initial(jobs);
                 self.last_destination = last_destination;
                 self.destination = destination;
+                self.disk_cache = DiskCache::start_default(settings.preferences.preview_cache);
                 self.apply_settings(settings, ctx);
+                self.restore_window(ctx, window_size);
             }
             Event::SettingsSaved(result) => {
                 self.settings_pending = false;
@@ -635,9 +634,18 @@ impl ImageSort {
                     }
                 }
             }
-            Event::NoSavedSource => self.validating = false,
+            Event::NoSavedSource => {
+                self.validating = false;
+                self.startup.restored(
+                    self.last_destination.is_some(),
+                    self.settings.preferences.start_on_home,
+                );
+            }
+            Event::SourceUnchanged => self.validating = false,
             Event::ReviewOpened(review, access) => {
                 self.validating = false;
+                self.startup
+                    .restored(true, self.settings.preferences.start_on_home);
                 self.source_paused = false;
                 self.release_ready = false;
                 self.open_review(review, access, ctx);
@@ -774,13 +782,21 @@ impl ImageSort {
     fn apply_settings(&mut self, settings: Settings, ctx: &egui::Context) {
         let previous = std::mem::replace(&mut self.settings, settings);
         settings.language.apply(ctx);
+        settings.shortcuts.apply(ctx);
+        settings.preferences.apply_navigation(ctx);
+        if settings.preferences.preview_cache != previous.preferences.preview_cache
+            && let Some(cache) = &self.disk_cache
+        {
+            cache.set_limit(settings.preferences.preview_cache);
+        }
         if settings.theme != previous.theme {
             settings.theme.apply(ctx);
         }
-        if settings.ram_saving != previous.ram_saving {
-            self.ram_saving = settings
-                .ram_saving
-                .unwrap_or_else(crate::memory::default_ram_saving);
+        let ram_saving = settings
+            .ram_saving
+            .unwrap_or_else(crate::memory::default_ram_saving);
+        if ram_saving != self.ram_saving {
+            self.ram_saving = ram_saving;
             self.gallery.set_ram_saving(self.ram_saving);
             if let Some(session) = &mut self.session {
                 session.set_ram_saving(self.ram_saving);
@@ -788,13 +804,29 @@ impl ImageSort {
         }
     }
 
+    fn restore_window(&self, ctx: &egui::Context, saved_size: Option<[u32; 2]>) {
+        if !self.settings.preferences.remember_window_size {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        } else if let Some(size) = saved_size {
+            let monitor = ctx.input(|input| input.viewport().monitor_size);
+            let size = window_size_on_monitor(size, monitor);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
+    }
+
     fn apply_photo_mode(&mut self) {
-        if let Some(dialog) = &mut self.settings_dialog
-            && let Some(mode) = dialog.photo_mode.take()
-            && let Some(session) = &mut self.session
-        {
-            dialog.error = None;
-            session.set_photo_mode(mode);
+        if let Some(dialog) = &mut self.settings_dialog {
+            let reset = std::mem::take(&mut dialog.reset_source_mode);
+            let mode = dialog.photo_mode.take();
+            if let Some(session) = &mut self.session {
+                if let Some(mode) = mode {
+                    dialog.error = None;
+                    session.set_photo_mode(mode);
+                } else if reset {
+                    dialog.error = None;
+                    session.reset_photo_mode();
+                }
+            }
         }
     }
 
@@ -888,13 +920,7 @@ impl ImageSort {
         });
     }
 
-    fn show_folders(
-        &mut self,
-        ctx: &egui::Context,
-        frame: &eframe::Frame,
-        picking: bool,
-        fullscreen: bool,
-    ) -> bool {
+    fn show_folders(&mut self, ctx: &egui::Context, picking: bool, fullscreen: bool) -> bool {
         let colors = chrome::palette(ctx);
         let language = self.settings.language;
         egui::TopBottomPanel::top("source")
@@ -909,22 +935,12 @@ impl ImageSort {
                 let button_top = row.bottom() - chrome::CONTROL_HEIGHT;
                 let fullscreen_width = 36.0;
                 let settings_width = if compact { 36.0 } else { 110.0 };
-                let brand = Rect::from_min_size(row.min, Vec2::splat(row.height()));
-                let folder_width = ((row.width()
-                    - brand.width()
-                    - rescan_width
-                    - fullscreen_width
-                    - settings_width
-                    - gap * 5.0)
-                    / 2.0)
-                    .clamp(0.0, 360.0);
-                chrome::slot(ui, "brand", brand, |ui| {
-                    ui.add(egui::Image::new((self.logo.id(), brand.size())).alt_text("ImageSort"));
-                });
-                let source_rect = Rect::from_min_size(
-                    brand.right_top() + egui::vec2(gap, 0.0),
-                    egui::vec2(folder_width, row.height()),
-                );
+                let folder_width =
+                    ((row.width() - rescan_width - fullscreen_width - settings_width - gap * 4.0)
+                        / 2.0)
+                        .clamp(0.0, 360.0);
+                let source_rect =
+                    Rect::from_min_size(row.min, egui::vec2(folder_width, row.height()));
                 let destination_rect = source_rect.translate(egui::vec2(folder_width + gap, 0.0));
                 let source = self.session.as_ref().map(Session::path);
                 if folder_control(
@@ -934,12 +950,7 @@ impl ImageSort {
                     source_rect,
                     !picking,
                 ) {
-                    let kind = if source.is_some() && !online && self.importer.is_some() {
-                        FolderKind::ReconnectSource
-                    } else {
-                        FolderKind::Source
-                    };
-                    self.pick_folder(kind, ctx, frame);
+                    self.pick_source(ctx);
                 }
                 let destination = self
                     .destination
@@ -952,7 +963,7 @@ impl ImageSort {
                     destination_rect,
                     !picking && self.picker.is_none() && self.importer.is_some(),
                 ) {
-                    self.pick_folder(FolderKind::Destination, ctx, frame);
+                    self.pick_folder(FolderKind::Destination, ctx);
                 }
                 let rescan_rect = Rect::from_min_size(
                     egui::pos2(destination_rect.right() + gap, button_top),
@@ -992,7 +1003,7 @@ impl ImageSort {
                                 self.choose_folder(FolderKind::Source, path, ctx);
                             }
                         } else {
-                            self.pick_folder(FolderKind::NewSource, ctx, frame);
+                            self.pick_folder(FolderKind::NewSource, ctx);
                         }
                     }
                 });
@@ -1030,64 +1041,77 @@ impl ImageSort {
             .inner
     }
 
-    fn show_tabs(&mut self, ctx: &egui::Context, controls: bool) {
+    fn show_workflow(&mut self, ctx: &egui::Context, controls: bool) {
         let colors = chrome::palette(ctx);
         let language = self.settings.language;
-        let mut selected = self.tab;
-        egui::TopBottomPanel::top("workflow-tabs")
+        egui::TopBottomPanel::top("workflow")
             .frame(chrome::panel(colors.toolbar, 14, 4))
             .show(ctx, |ui| {
+                ui.spacing_mut().interact_size.y = chrome::WORKFLOW_HEIGHT;
                 ui.horizontal(|ui| {
-                    if self.tab == Tab::Review
-                        && let Some(session) = &mut self.session
-                    {
-                        session.show_grid_toggle(ui, controls);
+                    if welcome::button(ui, language, controls) {
+                        if let Some(session) = &mut self.session {
+                            session.close_photo_search(ctx);
+                        }
+                        self.startup = welcome::Startup::Home;
+                        ctx.request_repaint();
                     }
-                    if self.tab == Tab::Imported {
-                        self.gallery.show_grid_toggle(ui, controls);
-                    }
+                    ui.separator();
+                    let mut selected = self.tab;
                     for (tab, label) in [
                         (Tab::Review, language.text("Review", "Sichtung")),
                         (
                             Tab::Imported,
-                            language.text("Imported photos", "Importierte Fotos"),
+                            language.text("Imported Photos", "Importierte Fotos"),
                         ),
                     ] {
-                        if chrome::button(
-                            ui,
-                            controls,
-                            ButtonKind::Toggle(tab == self.tab),
-                            label,
-                            0.0,
-                            "",
-                        )
-                        .clicked()
-                        {
+                        if chrome::workflow_tab(ui, controls, tab == self.tab, label) {
                             selected = tab;
                         }
                     }
-                    if selected == Tab::Review
-                        && let Some(session) = &mut self.session
-                    {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            session.show_photo_search(ui, controls);
-                        });
-                    }
+                    self.switch_tab(ctx, selected);
+                    self.show_workflow_tools(ui, controls);
                 });
+                let rect = ui.min_rect().expand2(egui::vec2(14.0, 4.0));
+                chrome::edge(ui, rect.left_bottom(), rect.right_bottom());
             });
-        if selected != self.tab {
-            match self.tab {
-                Tab::Review => {
-                    if let Some(session) = &mut self.session {
-                        session.close_photo_search(ctx);
-                        session.suspend_browsing();
-                    }
-                }
-                Tab::Imported => self.gallery.suspend(),
-            }
-            self.tab = selected;
-            ctx.request_repaint();
+    }
+
+    fn switch_tab(&mut self, ctx: &egui::Context, selected: Tab) {
+        if selected == self.tab {
+            return;
         }
+        match self.tab {
+            Tab::Review => {
+                if let Some(session) = &mut self.session {
+                    session.close_photo_search(ctx);
+                    session.suspend_browsing();
+                }
+            }
+            Tab::Imported => self.gallery.suspend(),
+        }
+        self.tab = selected;
+        ctx.request_repaint();
+    }
+
+    fn show_workflow_tools(&mut self, ui: &mut egui::Ui, controls: bool) {
+        if self.tab == Tab::Review && self.session.is_none() {
+            return;
+        }
+        let colors = chrome::palette(ui.ctx());
+        let frame = chrome::surface(ui.ctx(), colors.inset, 4, 3);
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().interact_size.y = chrome::CONTROL_HEIGHT;
+            frame.show(ui, |ui| {
+                if self.tab == Tab::Imported {
+                    self.gallery.show_grid_toggle(ui, controls);
+                } else if let Some(session) = &mut self.session {
+                    session.show_grid_toggle(ui, controls);
+                    session.show_photo_search(ui, controls);
+                }
+            });
+        });
     }
 
     fn show_queue(&mut self, ctx: &egui::Context, controls: bool) -> bool {
@@ -1102,11 +1126,17 @@ impl ImageSort {
         } = self.transfers.counts;
         let jobs = &self.transfers.jobs;
         let mut action = None;
-        egui::TopBottomPanel::bottom("transfers")
+        let min_height = if jobs.is_empty() { 0.0 } else { 40.0 };
+        // Keep part of the preview visible even when the transfer counters wrap.
+        let available_height = ctx.available_rect().height() - 200.0;
+        let max_height = (ctx.screen_rect().height() * 0.5)
+            .min(available_height)
+            .clamp(min_height, 560.0);
+        let panel_size = chrome::PanelSize::new("transfer-height", min_height..=max_height);
+        let panel = egui::TopBottomPanel::bottom("transfers")
             .frame(chrome::panel(colors.inset, 12, 3))
             .show(ctx, |ui| {
                 let rect = ui.max_rect().expand2(egui::vec2(12.0, 3.0));
-                chrome::edge(ui, rect.left_top(), rect.right_top());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 11.0;
                     if chrome::button(
@@ -1167,44 +1197,67 @@ impl ImageSort {
                 if deferred != 0 {
                     ui.weak(format!("{deferred} · {}", State::Deferred.label(language)));
                 }
-                if self.queue_open {
-                    if jobs.is_empty() {
-                        ui.label(language.text(
-                            "Accepted photos appear here.",
-                            "Für den Import ausgewählte Fotos erscheinen hier.",
-                        ));
-                    } else {
-                        let line_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0);
-                        let row_height = chrome::CONTROL_HEIGHT + 3.0 * line_height + 14.0;
-                        let drawer_height = (ctx.screen_rect().height() * 0.25).min(215.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(drawer_height)
-                            .min_scrolled_height(drawer_height)
-                            .show_rows(ui, row_height, jobs.len(), |ui, rows| {
-                                for job in &jobs[rows] {
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), row_height),
-                                        Sense::hover(),
-                                    );
-                                    let mut row = ui.new_child(
-                                        egui::UiBuilder::new().id_salt(&job.id).max_rect(rect),
-                                    );
-                                    row.set_clip_rect(row.clip_rect().intersect(rect));
-                                    row.spacing_mut().item_spacing.y = 2.0;
-                                    if let Some(command) = show_job(
-                                        &mut row,
-                                        job,
-                                        self.progress.as_ref(),
-                                        controls && self.importer.is_some(),
-                                        line_height,
-                                    ) {
-                                        action = Some(command);
-                                    }
-                                }
-                            });
-                    }
-                }
+                let content_height = self.queue_open.then(|| {
+                    let drawer = chrome::surface(ctx, colors.panel, 10, 7)
+                        .outer_margin(egui::Margin::symmetric(0, 3));
+                    let default_height = ((ctx.screen_rect().height() * 0.25).min(215.0)
+                        - drawer.total_margin().sum().y)
+                        .max(40.0);
+                    let custom_height = panel_size.custom(ctx);
+                    drawer
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            if let Some(height) = custom_height {
+                                ui.set_min_height(height);
+                            }
+                            if jobs.is_empty() {
+                                ui.weak(language.text(
+                                    "Accepted photos appear here.",
+                                    "Für den Import ausgewählte Fotos erscheinen hier.",
+                                ));
+                            } else {
+                                let drawer_height = custom_height.unwrap_or(default_height);
+                                let line_height =
+                                    ui.text_style_height(&egui::TextStyle::Body).max(18.0);
+                                let row_height = chrome::CONTROL_HEIGHT + 3.0 * line_height + 14.0;
+                                egui::ScrollArea::vertical()
+                                    .max_height(drawer_height)
+                                    .min_scrolled_height(drawer_height)
+                                    .show_rows(ui, row_height, jobs.len(), |ui, rows| {
+                                        for job in &jobs[rows] {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(ui.available_width(), row_height),
+                                                Sense::hover(),
+                                            );
+                                            let mut row = ui.new_child(
+                                                egui::UiBuilder::new()
+                                                    .id_salt(&job.id)
+                                                    .max_rect(rect),
+                                            );
+                                            row.set_clip_rect(row.clip_rect().intersect(rect));
+                                            row.spacing_mut().item_spacing.y = 2.0;
+                                            if let Some(command) = show_job(
+                                                &mut row,
+                                                job,
+                                                self.progress.as_ref(),
+                                                controls && self.importer.is_some(),
+                                                line_height,
+                                            ) {
+                                                action = Some(command);
+                                            }
+                                        }
+                                    });
+                            }
+                            ui.min_rect().height()
+                        })
+                        .inner
+                });
+                panel_size.show_edge(ui, rect, chrome::ResizeEdge::Top, content_height, controls);
+                rect.height()
             });
+        if (panel.inner - panel.response.rect.height()).abs() > 0.5 {
+            ctx.request_repaint();
+        }
         match action {
             Some(Command::Undo(id)) => self.undo_confirm = Some(id),
             Some(command) => {
@@ -1232,7 +1285,7 @@ impl ImageSort {
         };
         let language = self.settings.language;
         let dialog = egui::Modal::new(egui::Id::new("confirm-undo-import"))
-            .frame(egui::Frame::popup(&ctx.style()).inner_margin(20))
+            .frame(chrome::dialog_frame(ctx, 20))
             .show(ctx, |ui| {
                 ui.set_width(400.0);
                 ui.heading(language.text("Undo import?", "Übernahme rückgängig machen?"));
@@ -1279,25 +1332,29 @@ impl eframe::App for ImageSort {
         if std::mem::take(&mut self.maximize_on_start) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
-        ctx.input_mut(|input| {
-            input.events.retain(|event| {
-                !matches!(
-                    event,
-                    egui::Event::Key {
-                        key: egui::Key::Enter | egui::Key::Space,
-                        repeat: true,
-                        ..
-                    }
-                )
-            });
-        });
         self.poll_import(ctx);
+        let screen_size = ctx.screen_rect().size();
+        if let Some(size) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (!viewport.maximized.unwrap_or(false)
+                && !viewport.fullscreen.unwrap_or(false)
+                && !viewport.minimized.unwrap_or(false))
+            .then(|| viewport.inner_rect.map_or(screen_size, |rect| rect.size()))
+        }) && size.x >= crate::MIN_WINDOW_SIZE[0]
+            && size.y >= crate::MIN_WINDOW_SIZE[1]
+        {
+            self.window_size = Some([size.x.round() as u32, size.y.round() as u32]);
+        }
+        self.startup
+            .folders_ready(self.session.is_some(), self.destination.is_some());
         let colors = chrome::palette(ctx);
         self.poll_photo_task(ctx);
-        if self.finish_close(ctx) {
+        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        let native_window_hit_test = title_bar::install_hit_test(frame, ctx, fullscreen);
+        let title_bar_close = !fullscreen && title_bar::show(ctx, &self.logo);
+        if self.finish_close(ctx, title_bar_close) {
             return;
         }
-        self.poll_picker(ctx);
         let mut picking = self.picker.is_some()
             || self.validating
             || self.pending_folder.is_some()
@@ -1321,43 +1378,40 @@ impl eframe::App for ImageSort {
                 self.choose_folder(kind, path, ctx);
             }
         }
-        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-        let toggle_fullscreen = self.show_folders(ctx, frame, picking, fullscreen);
+        let workspace = self.startup == welcome::Startup::Workspace;
+        let toggle_fullscreen = workspace && self.show_folders(ctx, picking, fullscreen);
         let controls =
             !picking && self.picker.is_none() && !self.validating && self.settings_dialog.is_none();
-        let searching = self.tab == Tab::Review
+        let searching = workspace
+            && self.tab == Tab::Review
             && self
                 .session
                 .as_ref()
-                .is_some_and(|session| session.search_active(ctx));
-        if controls && !searching && !egui::Popup::is_any_open(ctx) {
-            let mut next_fullscreen = toggle_fullscreen.then_some(!fullscreen);
-            ctx.input(|input| {
-                for event in &input.events {
-                    match event {
-                        egui::Event::Key {
-                            key: egui::Key::F,
-                            pressed: true,
-                            repeat: false,
-                            modifiers: egui::Modifiers::NONE,
-                            ..
-                        } => next_fullscreen = Some(!fullscreen),
-                        egui::Event::Key {
-                            key: egui::Key::Escape,
-                            pressed: true,
-                            modifiers: egui::Modifiers::NONE,
-                            ..
-                        } if fullscreen => next_fullscreen = Some(false),
-                        _ => {}
-                    }
-                }
-            });
-            if let Some(fullscreen) = next_fullscreen {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+                .is_some_and(|session| session.search_has_keyboard_priority(ctx));
+        let next_fullscreen = toggle_fullscreen.then_some(!fullscreen).or_else(|| {
+            if !controls || searching || egui::Popup::is_any_open(ctx) {
+                return None;
             }
+            let shortcuts = self.settings.shortcuts;
+            ctx.input_mut(|input| {
+                if fullscreen && shortcuts.consume(input, Action::ExitFullscreen, false) {
+                    Some(false)
+                } else if shortcuts.consume(input, Action::Fullscreen, false) {
+                    Some(!fullscreen)
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(fullscreen) = next_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
         }
-        self.show_tabs(ctx, controls);
-        let copying = self.show_queue(ctx, controls);
+        let copying = if workspace {
+            self.show_workflow(ctx, controls);
+            self.show_queue(ctx, controls)
+        } else {
+            false
+        };
         let controls = controls && self.undo_confirm.is_none();
         if let Some(session) = &mut self.session {
             session.set_transfer_pressure(copying);
@@ -1372,7 +1426,43 @@ impl eframe::App for ImageSort {
             self.open_folder(kind, path, ctx);
         }
         self.gallery.poll(ctx);
-        let action = if self.tab == Tab::Imported {
+        let action = if self.startup == welcome::Startup::Restoring {
+            egui::CentralPanel::default()
+                .frame(chrome::panel(colors.viewer, 12, 12))
+                .show(ctx, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.spinner();
+                    });
+                });
+            None
+        } else if !workspace {
+            let screen = welcome::Screen {
+                language: self.settings.language,
+                source: self.session.as_ref().map(Session::path),
+                destination: self
+                    .destination
+                    .as_ref()
+                    .map(|folder| folder.path.as_path()),
+                destination_enabled: self.importer.is_some(),
+                controls,
+                validating: self.validating,
+                returning: self.startup == welcome::Startup::Home,
+                error: self.error.as_deref(),
+            };
+            match screen.show(ctx) {
+                Some(welcome::Action::Choose(FolderKind::Source)) => self.pick_source(ctx),
+                Some(welcome::Action::Choose(kind)) => self.pick_folder(kind, ctx),
+                Some(welcome::Action::Settings) => {
+                    self.settings_dialog = Some(settings::Dialog::new(self.settings));
+                }
+                Some(welcome::Action::Workspace) => {
+                    self.startup = welcome::Startup::Workspace;
+                    ctx.request_repaint();
+                }
+                None => {}
+            }
+            None
+        } else if self.tab == Tab::Imported {
             self.gallery.show(
                 ctx,
                 controls,
@@ -1401,12 +1491,7 @@ impl eframe::App for ImageSort {
                     .label(self.settings.language)
             });
             let can_accept = self.destination.is_some() && self.importer.is_some();
-            let undo_job = session
-                .session_key()
-                .and_then(|key| self.transfers.latest(key))
-                .filter(|job| self.importer.is_some() && job.state != State::Undoing)
-                .map(|job| job.id.as_str());
-            session.show(ctx, controls, can_accept, status, undo_job)
+            session.show(ctx, controls, can_accept, status)
         } else {
             egui::CentralPanel::default()
                 .frame(chrome::panel(colors.viewer, 12, 12))
@@ -1423,7 +1508,6 @@ impl eframe::App for ImageSort {
                 self.save_decision(|session, token| session.decision_command(token, Some(offset)))
             }
             Some(ReviewAction::UndoSkip) => self.save_decision(Session::undo_skip_command),
-            Some(ReviewAction::Undo(id)) => self.undo_confirm = Some(id),
             Some(ReviewAction::Choose) => {
                 self.save_decision(|session, token| session.decision_command(token, None))
             }
@@ -1458,6 +1542,18 @@ impl eframe::App for ImageSort {
             }
             None => {}
         }
+        if let Some(picker) = &mut self.picker {
+            let dialog = picker.show(ctx, self.settings.language);
+            if let Some(path) = dialog.inner {
+                let kind = picker.kind;
+                self.picker = None;
+                self.choose_folder(kind, path, ctx);
+                ctx.request_repaint();
+            } else if dialog.should_close() {
+                self.picker = None;
+                ctx.request_repaint();
+            }
+        }
         let source_mode = self.session.as_ref().map(Session::photo_mode);
         if let Some(draft) = &mut self.settings_dialog {
             let dialog = settings::show(
@@ -1468,9 +1564,15 @@ impl eframe::App for ImageSort {
                 self.ram_saving,
                 self.importer.is_some() && !self.settings_pending,
                 self.settings_pending,
+                self.disk_cache
+                    .as_ref()
+                    .and_then(|cache| cache.used_bytes()),
             );
-            if let Some(settings) = dialog.inner {
+            if let Some(settings) = dialog.apply {
                 if settings == self.settings {
+                    if draft.reset_source_mode {
+                        self.apply_settings(settings, ctx);
+                    }
                     self.apply_photo_mode();
                 } else {
                     let sent = self.send(Command::SaveSettings(settings));
@@ -1481,13 +1583,39 @@ impl eframe::App for ImageSort {
                 }
                 ctx.request_repaint();
             }
-            if !self.settings_pending && dialog.should_close() {
+            if !self.settings_pending && dialog.close {
                 self.settings_dialog = None;
                 ctx.request_repaint();
             }
         }
         self.show_undo_confirmation(ctx);
+        if !fullscreen && !native_window_hit_test {
+            title_bar::resize_edges(ctx);
+        }
     }
+}
+
+fn window_size_on_monitor(size: [u32; 2], monitor: Option<egui::Vec2>) -> egui::Vec2 {
+    let minimum = egui::Vec2::from(crate::MIN_WINDOW_SIZE);
+    let size = egui::vec2(size[0] as f32, size[1] as f32).max(minimum);
+    monitor.map_or(size, |monitor| size.min(monitor.max(minimum)))
+}
+
+#[test]
+fn saved_window_size_respects_the_current_monitor_and_app_minimum() {
+    let monitor = Some(egui::vec2(1280.0, 720.0));
+    assert_eq!(
+        window_size_on_monitor([1100, 620], monitor),
+        egui::vec2(1100.0, 620.0)
+    );
+    assert_eq!(
+        window_size_on_monitor([2000, 900], monitor),
+        egui::vec2(1280.0, 720.0)
+    );
+    assert_eq!(
+        window_size_on_monitor([0, 100], monitor),
+        egui::Vec2::from(crate::MIN_WINDOW_SIZE)
+    );
 }
 
 fn folder_control(
@@ -1643,7 +1771,7 @@ fn undo_button(ui: &mut egui::Ui, enabled: bool, width: f32, hint: &str) -> bool
         ui,
         enabled,
         ButtonKind::Secondary,
-        language.text("Undo", "Rückgängig"),
+        language.text("Undo import", "Import rückgängig"),
         width,
         hint,
     )
@@ -1697,11 +1825,12 @@ fn settings_dialog_applies_all_drafts_on_confirmation_and_discards_cancelled_cha
                         active.get().ram_saving.unwrap_or(false),
                         !pending,
                         pending,
+                        None,
                     );
-                    if let Some(settings) = response.inner {
+                    if let Some(settings) = response.apply {
                         requested.set(Some((settings, draft.photo_mode)));
                     }
-                    if !pending && response.should_close() {
+                    if !pending && response.close {
                         *dialog = None;
                     }
                 }
@@ -1749,19 +1878,52 @@ fn settings_dialog_applies_all_drafts_on_confirmation_and_discards_cancelled_cha
     assert!(dialog.borrow().is_none());
 
     click_label("Einstellungen");
+    click_label("Tastenkürzel");
+    click_label("F");
+    let press = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![press(egui::Key::Escape)]);
+    assert!(dialog.borrow().is_some(), "recording consumes Escape");
+    assert!(find_label(&frame(vec![]), "Bereits belegt: Vollbild verlassen").is_some());
+    frame(vec![press(egui::Key::F2)]);
+    let draft = dialog.borrow().as_ref().unwrap().draft;
+    assert_eq!(draft.shortcuts.get(Action::Fullscreen).key, egui::Key::F2);
+    assert_eq!(active.get(), Settings::default());
+    click_label("Allgemein");
+    click_label("Tastenkürzel");
+    assert!(find_label(&frame(vec![]), "F2").is_some());
+    click_label("Anwenden");
+    assert_eq!(requested.get(), Some((draft, None)));
+    requested.set(None);
+    click_label("Abbrechen");
+    assert_eq!(active.get(), Settings::default());
+
+    click_label("Einstellungen");
     frame(vec![]);
-    for (label, hint) in [
-        ("English", "Zeigt die Oberfläche auf Englisch."),
-        ("Nur JPEG", "Zeigt und importiert nur JPEG-Dateien."),
+    for (tab, label, hint) in [
+        ("Allgemein", "English", "Zeigt die Oberfläche auf Englisch."),
         (
+            "Allgemein",
+            "Nur JPEG",
+            "Zeigt und importiert nur JPEG-Dateien.",
+        ),
+        (
+            "Allgemein",
             "RAM-Sparmodus",
             "Verwendet kleinere Vorschau-Caches und lädt weniger Fotos vor.",
         ),
         (
+            "Erscheinungsbild",
             "Hell",
             "Verwendet einen hellen Hintergrund mit dunkler Schrift.",
         ),
     ] {
+        click_label(tab);
         frame(vec![egui::Event::PointerMoved(egui::pos2(10.0, 500.0))]);
         let unhovered = frame(vec![]);
         assert!(find_label(&unhovered, hint).is_none());
@@ -1777,9 +1939,11 @@ fn settings_dialog_applies_all_drafts_on_confirmation_and_discards_cancelled_cha
     assert_eq!(dialog.borrow().as_ref().unwrap().photo_mode, None);
     assert_eq!(requested.get(), None);
 
+    click_label("Allgemein");
     click_label("English");
     click_label("Nur JPEG");
     click_label("RAM-Sparmodus");
+    click_label("Erscheinungsbild");
     click_label("Hell");
     let footer = frame(vec![]);
     assert!(label_position(&footer, "Abbrechen").x < label_position(&footer, "Anwenden").x);
@@ -1797,10 +1961,12 @@ fn settings_dialog_applies_all_drafts_on_confirmation_and_discards_cancelled_cha
             language: Language::English,
             ram_saving: Some(true),
             theme: Theme::Light,
+            ..Settings::default()
         }
     );
     assert_eq!(mode, Some(PhotoMode::JpegOnly));
     assert!(dialog.borrow().is_some());
+    click_label("Allgemein");
     click_label("Nur RAW");
     assert_eq!(dialog.borrow().as_ref().unwrap().draft, saved);
     assert_eq!(dialog.borrow().as_ref().unwrap().photo_mode, mode);
@@ -1833,6 +1999,27 @@ fn settings_dialog_applies_all_drafts_on_confirmation_and_discards_cancelled_cha
     }]);
     assert!(dialog.borrow().is_none());
     assert_eq!(requested.get(), None);
+
+    let mut customized = saved;
+    customized.shortcuts = draft.shortcuts;
+    active.set(customized);
+    click_label("Settings");
+    click_label("RAW only");
+    click_label("Restore defaults");
+    frame(vec![]);
+    assert!(find_label(&frame(vec![]), "Restore default settings?").is_some());
+    assert_eq!(requested.get(), None);
+    click_label("Cancel");
+    assert_eq!(dialog.borrow().as_ref().unwrap().draft, customized);
+    assert_eq!(
+        dialog.borrow().as_ref().unwrap().photo_mode,
+        Some(PhotoMode::RawOnly)
+    );
+    assert_eq!(requested.get(), None);
+    click_label("Restore defaults");
+    click_label("Reset");
+    assert_eq!(requested.get(), Some((Settings::default(), None)));
+    assert!(dialog.borrow().as_ref().unwrap().reset_source_mode);
 }
 
 #[test]

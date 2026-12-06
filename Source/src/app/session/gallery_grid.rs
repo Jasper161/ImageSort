@@ -2,6 +2,7 @@ use eframe::egui::{self, Color32, Rect, Sense};
 
 use crate::catalog::PhotoId;
 use crate::language::Language;
+use crate::shortcuts::{Action, Shortcuts};
 use crate::ui as chrome;
 
 use super::{ReviewAction, Session};
@@ -16,6 +17,7 @@ impl Session {
         let colors = chrome::palette(ctx);
         self.poll_preview(ctx);
         let language = Language::current(ctx);
+        let shortcuts = Shortcuts::current(ctx);
         let mut selected = None;
         let mut open = false;
         let mut action = None;
@@ -39,10 +41,23 @@ impl Session {
                         language.text("photos", "Fotos")
                     };
                     ui.weak(format!("{count} {label}"));
-                    ui.weak(language.text(
-                        "Arrow keys to select · Enter or double-click to open",
-                        "Pfeiltasten zum Auswählen · Enter oder Doppelklick zum Öffnen",
-                    ));
+                    let directions = [
+                        Action::GridLeft,
+                        Action::GridRight,
+                        Action::GridUp,
+                        Action::GridDown,
+                    ]
+                    .map(|action| shortcuts.get(action).label(language))
+                    .join(" / ");
+                    let open = shortcuts.get(Action::GridOpen).label(language);
+                    ui.weak(match language {
+                        Language::English => {
+                            format!("{directions} to select · {open} or double-click to open")
+                        }
+                        Language::German => format!(
+                            "{directions} zum Auswählen · {open} oder Doppelklick zum Öffnen"
+                        ),
+                    });
                     if self.scanning {
                         ui.spinner();
                     }
@@ -62,19 +77,19 @@ impl Session {
                     let current = self.current.map_or(0, |photo| photo.0);
                     if focused.is_none() || focused == Some(grid_id.with(current)) {
                         let (direction, enter) = ctx.input_mut(|input| {
-                            let mut key = |key| input.consume_key(egui::Modifiers::NONE, key);
-                            let direction = if key(egui::Key::ArrowLeft) {
+                            let mut key = |action| shortcuts.consume(input, action, true);
+                            let direction = if key(Action::GridLeft) {
                                 Some(-1)
-                            } else if key(egui::Key::ArrowRight) {
+                            } else if key(Action::GridRight) {
                                 Some(1)
-                            } else if key(egui::Key::ArrowUp) {
+                            } else if key(Action::GridUp) {
                                 Some(-(columns as isize))
-                            } else if key(egui::Key::ArrowDown) {
+                            } else if key(Action::GridDown) {
                                 Some(columns as isize)
                             } else {
                                 None
                             };
-                            (direction, key(egui::Key::Enter))
+                            (direction, shortcuts.consume(input, Action::GridOpen, false))
                         });
                         if let Some(direction) = direction {
                             let current = self.filmstrip_row(current).unwrap_or(0);

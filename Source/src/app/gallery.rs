@@ -5,6 +5,7 @@ use eframe::egui;
 
 use crate::import::{Folder, Job, State};
 use crate::language::Language;
+use crate::shortcuts::{Action, Shortcuts};
 use crate::source_io::SourceAccess;
 use crate::ui::{self as chrome, ButtonKind};
 use crate::workers::Workers;
@@ -31,19 +32,20 @@ impl GalleryView {
     }
 
     fn show(&mut self, ctx: &egui::Context, controls: bool) -> Option<ReviewAction> {
+        let shortcuts = Shortcuts::current(ctx);
         if self.large
             && controls
             && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|input| {
                 input.viewport().fullscreen != Some(true)
-                    && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    && shortcuts.consume(input, Action::GalleryBack, false)
             })
         {
             self.back_to_grid();
             ctx.request_repaint();
         }
         if self.large {
-            return self.session.show(ctx, controls, false, None, None);
+            return self.session.show(ctx, controls, false, None);
         }
         let (open, action) = self.session.show_gallery_grid(
             ctx,
@@ -227,7 +229,11 @@ impl Gallery {
                             ButtonKind::Secondary,
                             language.text("Back to grid", "Zurück zum Raster"),
                             0.0,
-                            "",
+                            &Shortcuts::current(ctx).hint(
+                                Action::GalleryBack,
+                                language,
+                                Action::GalleryBack.label(language),
+                            ),
                         )
                         .clicked();
                     }

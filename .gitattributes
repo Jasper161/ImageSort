@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.ico binary
+*.ttf binary
 graphify-out/graph.json merge=graphify
