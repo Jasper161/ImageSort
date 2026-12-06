@@ -170,7 +170,8 @@ struct PendingReviewWrite {
 }
 
 impl ImageSort {
-    pub fn new(ctx: &egui::Context, icon: &egui::IconData) -> Self {
+    pub fn new(creation: &eframe::CreationContext<'_>, icon: &egui::IconData) -> Self {
+        let ctx = &creation.egui_ctx;
         chrome::install(ctx);
         let logo = ctx.load_texture(
             "ImageSort logo",
@@ -196,7 +197,7 @@ impl ImageSort {
             undo_confirm: None,
             logo,
             picker: None,
-            folder_drop: folder_drop::FolderDrop::default(),
+            folder_drop: folder_drop::FolderDrop::new(creation),
             photo_task: None,
             validating: false,
             pending_folder: None,
@@ -1361,22 +1362,21 @@ impl eframe::App for ImageSort {
             || self.photo_task.as_ref().is_some_and(|task| task.modal)
             || self.settings_dialog.is_some()
             || self.undo_confirm.is_some();
-        if !picking {
-            let (hovering, selection) = self.folder_drop.update(
-                ctx,
-                frame,
-                [self.session.is_some(), self.destination.is_some()],
-                self.importer.is_some(),
-            );
-            picking = hovering || selection.is_some();
-            if let Some((kind, path)) = selection {
-                let kind = if kind == FolderKind::Source && self.importer.is_some() {
-                    FolderKind::NewSource
-                } else {
-                    kind
-                };
-                self.choose_folder(kind, path, ctx);
-            }
+        let (hovering, selection) = self.folder_drop.update(
+            ctx,
+            frame,
+            [self.session.is_some(), self.destination.is_some()],
+            self.importer.is_some(),
+            !picking,
+        );
+        picking |= hovering || selection.is_some();
+        if let Some((kind, path)) = selection {
+            let kind = if kind == FolderKind::Source && self.importer.is_some() {
+                FolderKind::NewSource
+            } else {
+                kind
+            };
+            self.choose_folder(kind, path, ctx);
         }
         let workspace = self.startup == welcome::Startup::Workspace;
         let toggle_fullscreen = workspace && self.show_folders(ctx, picking, fullscreen);

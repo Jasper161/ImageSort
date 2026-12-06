@@ -295,7 +295,7 @@ impl Scanner {
         let mut entries = entries;
         let mut unreadable_stems = std::collections::HashSet::new();
         loop {
-            let entry = match self.read(|| entries.next().transpose()) {
+            let name = match self.read(|| entries.next().transpose()) {
                 Ok(Some(entry)) => entry,
                 Ok(None) => break,
                 Err(error) => {
@@ -303,7 +303,6 @@ impl Scanner {
                     return;
                 }
             };
-            let name = entry.file_name();
             if !self.inspect(&directory, relative, &name, &mut children, &mut files)
                 && let Some(stem) = Path::new(&name).file_stem()
             {

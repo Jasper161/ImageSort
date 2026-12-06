@@ -8,8 +8,8 @@ use crate::catalog::SourceFile;
 use crate::language::Language;
 use crate::source::file_identity;
 
-#[cfg(target_os = "linux")]
-#[path = "destination_linux.rs"]
+#[cfg(unix)]
+#[path = "destination_unix.rs"]
 mod platform;
 #[cfg(windows)]
 #[path = "destination_windows.rs"]
@@ -102,7 +102,7 @@ pub fn save_copy(
             "Wähle einen Ordner außerhalb der Quelle.",
         )));
     }
-    if source.identity.0 == destination.identity.0 && !source.fixed_source {
+    if !source.fixed_source && source.same_volume(&destination) {
         return Err(io::Error::other(language.text(
             "Choose a different drive from the source card.",
             "Wähle ein anderes Laufwerk als die Quellkarte.",

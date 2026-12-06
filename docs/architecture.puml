@@ -1,0 +1,57 @@
+@startuml
+title ImageSort components
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontColor #203040
+skinparam ArrowColor #52677A
+skinparam componentStyle rectangle
+skinparam component {
+  BackgroundColor #EAF2FC
+  BorderColor #7190A9
+}
+skinparam package {
+  BackgroundColor #F7F9FC
+  BorderColor #A5B6C5
+}
+skinparam folder {
+  BackgroundColor #F0F6EE
+  BorderColor #7D9982
+}
+skinparam database {
+  BackgroundColor #F0F6EE
+  BorderColor #7D9982
+}
+skinparam nodesep 25
+skinparam ranksep 44
+
+rectangle "Desktop services\nWin32 / AppKit / X11 / Wayland" as desktop #F0F6EE
+
+package "ImageSort process" {
+  [Window and review session\neframe / egui / wgpu] as ui
+  [Scan and preview workers\nCatalog, TurboJPEG, rawler] as previews
+  [Import coordinator] as coordinator
+  [Transfer worker\nStage, publish, recover, undo] as transfer
+  [Source I/O\nPriority, leases, file validation] as source
+  [Destination adapter\nLinux / macOS / Windows] as destination
+
+  ui <-up-> desktop : folder drops and file actions
+  ui <-down-> previews : scan batches and previews
+  ui <-down-> coordinator : commands and events
+  coordinator <-down-> transfer : jobs and checkpoints
+  previews -down-> source : read originals
+  transfer -down-> source : read accepted originals
+  transfer -down-> destination : publish or move copies
+}
+
+folder "Persistent fit-preview cache" as cache
+folder "Source card or folder" as originals
+database "SQLite journal\nJobs, review, settings" as journal
+folder "Destination folder\nJPEG/ · RAW/ · ImageSort-Undo/" as outputs
+
+previews -down-> cache : reuse or save fit previews
+source -down-> originals : read-only access
+coordinator -down-> journal : durable state
+destination -down-> outputs
+@enduml

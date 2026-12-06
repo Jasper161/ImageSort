@@ -7,20 +7,55 @@ use crate::import::FolderKind;
 use crate::language::Language;
 use crate::ui as chrome;
 
+#[cfg(target_os = "linux")]
+mod wayland;
+
 #[derive(Default)]
 pub(super) struct FolderDrop {
     hovered: Option<PathBuf>,
     is_directory: bool,
+    #[cfg(target_os = "linux")]
+    wayland: Option<wayland::DropListener>,
 }
 
 impl FolderDrop {
+    pub(super) fn new(_creation: &eframe::CreationContext<'_>) -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            wayland: wayland::DropListener::attach(_creation),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         ctx: &egui::Context,
         frame: &eframe::Frame,
         occupied: [bool; 2],
         destination_enabled: bool,
+        accept_drops: bool,
     ) -> (bool, Option<(FolderKind, PathBuf)>) {
+        #[cfg(target_os = "linux")]
+        if let Some(wayland) = &self.wayland {
+            let (hovered, dropped) = wayland.take();
+            if !accept_drops {
+                return (false, None);
+            }
+            let (position, dropped) = match dropped {
+                Some((position, path)) if path.is_dir() => (Some(position), Some(path)),
+                _ => (hovered, None),
+            };
+            let Some([x, y]) = position else {
+                return (false, None);
+            };
+            // Wayland positions already use logical pixels. Convert only for egui's UI zoom.
+            let position = egui::pos2(x as f32, y as f32) / ctx.zoom_factor();
+            return Self::show(ctx, Some(position), dropped, occupied, destination_enabled);
+        }
+
+        if !accept_drops {
+            return (false, None);
+        }
         self.handle(
             ctx,
             || cursor_position(ctx, frame),
@@ -50,13 +85,27 @@ impl FolderDrop {
             self.hovered = hovered;
         }
         let dropped = match dropped.as_slice() {
-            [folder] => folder.path.as_ref().filter(|path| path.is_dir()),
+            [folder] => folder.path.as_ref().filter(|path| path.is_dir()).cloned(),
             _ => None,
         };
         if !self.is_directory && dropped.is_none() {
             return (false, None);
         }
 
+        // Win32 and X11 drags don't deliver regular pointer-move events.
+        if dropped.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        Self::show(ctx, cursor(), dropped, occupied, destination_enabled)
+    }
+
+    fn show(
+        ctx: &egui::Context,
+        cursor: Option<Pos2>,
+        dropped: Option<PathBuf>,
+        occupied: [bool; 2],
+        destination_enabled: bool,
+    ) -> (bool, Option<(FolderKind, PathBuf)>) {
         let screen = ctx.screen_rect();
         let area = screen.shrink(18.0);
         let mid = area.center().x;
@@ -65,19 +114,14 @@ impl FolderDrop {
             Rect::from_min_max(egui::pos2(mid + 6.0, area.top()), area.max),
         ];
         let enabled = [true, destination_enabled];
-        let target = cursor().and_then(|pos| zones.iter().position(|zone| zone.contains(pos)));
+        let target = cursor.and_then(|pos| zones.iter().position(|zone| zone.contains(pos)));
         if let Some(path) = dropped {
-            let selection = target.filter(|&i| enabled[i]).map(|i| {
-                (
-                    [FolderKind::Source, FolderKind::Destination][i],
-                    path.clone(),
-                )
-            });
+            let selection = target
+                .filter(|&i| enabled[i])
+                .map(|i| ([FolderKind::Source, FolderKind::Destination][i], path));
             return (false, selection);
         }
 
-        // External drags don't deliver regular pointer-move events on the native backends.
-        ctx.request_repaint_after(Duration::from_millis(16));
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             egui::Id::new("folder-drop"),
@@ -196,9 +240,18 @@ fn native_cursor_position(frame: &eframe::Frame) -> Option<(i32, i32)> {
     (ok != 0).then_some((x, y))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-fn native_cursor_position(_frame: &eframe::Frame) -> Option<(i32, i32)> {
-    None
+#[cfg(target_os = "macos")]
+fn native_cursor_position(frame: &eframe::Frame) -> Option<(i32, i32)> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    unsafe extern "C" {
+        fn imagesort_cursor(view: *mut std::ffi::c_void, x: *mut i32, y: *mut i32) -> bool;
+    }
+    let RawWindowHandle::AppKit(handle) = frame.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let (mut x, mut y) = (0, 0);
+    // Called on the UI thread while the frame owns the NSView.
+    unsafe { imagesort_cursor(handle.ns_view.as_ptr(), &mut x, &mut y) }.then_some((x, y))
 }
 
 #[test]

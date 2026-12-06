@@ -1007,7 +1007,7 @@ fn validate_pair(source: &Folder, destination_folder: &Folder) -> io::Result<()>
     if source.overlaps(destination_folder) {
         return Err(io::Error::other("Source and destination folders overlap"));
     }
-    if source.identity.0 == destination_folder.identity.0 && !source.fixed_source {
+    if !source.fixed_source && source.same_volume(destination_folder) {
         return Err(io::Error::other(
             "Choose a different volume for a removable or unverified source",
         ));
