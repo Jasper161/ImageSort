@@ -123,6 +123,13 @@ pub(crate) fn read_file(parent: &File, name: &Path) -> io::Result<File> {
 }
 
 pub(crate) fn identity(file: &File, metadata: &Metadata) -> io::Result<FileIdentity> {
+    // Darwin's exFAT driver can report UINT64_MAX for newly created files until remount.
+    // Accepting it would give distinct files the same persistent identity.
+    if matches!(metadata.ino(), 0 | u64::MAX) {
+        return Err(io::Error::other(
+            "The volume has not assigned a stable file ID. Eject and remount it, then rescan.",
+        ));
+    }
     unsafe extern "C" {
         fn imagesort_volume_uuid(fd: i32, uuid: *mut u8) -> i32;
     }

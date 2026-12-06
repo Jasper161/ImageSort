@@ -28,6 +28,12 @@ for format in APFS ExFAT; do
     hdiutil create -size 160m -fs "$format" -volname ImageSort "$case_dir/card.dmg"
     hdiutil attach -nobrowse -mountpoint "$mount" "$case_dir/card.dmg"
     attached=true
+    test_phase seed
+    detach
+    # Model a camera card inserted after the camera finished writing its files.
+    mkdir -p "$mount"
+    hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$case_dir/card.dmg"
+    attached=true
     test_phase prepare
     detach
     test_phase offline

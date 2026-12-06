@@ -129,15 +129,22 @@ fn macos_card_image() {
     let bytes = b"original on a removable volume";
     let destination = work.join("copies");
     match std::env::var("IMAGESORT_MEDIA_PHASE").unwrap().as_str() {
-        "prepare" => {
+        "seed" => {
             fs::create_dir(&card).unwrap();
-            fs::create_dir(&destination).unwrap();
+            fs::create_dir(mount.join("other")).unwrap();
             fs::write(card.join(relative), bytes).unwrap();
+            let fresh = fs::File::open(card.join(relative)).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            if matches!(fresh.metadata().unwrap().ino(), 0 | u64::MAX) {
+                assert!(file_identity(&fresh).is_err());
+            }
+        }
+        "prepare" => {
+            fs::create_dir(&destination).unwrap();
             let source = Folder::read(&card).unwrap();
             assert!(!super::destination::is_fixed(&source).unwrap());
             assert!(super::validate_pair(&source, &Folder::read(&mount).unwrap()).is_err());
             let sibling = mount.join("other");
-            fs::create_dir(&sibling).unwrap();
             assert!(super::validate_pair(&source, &Folder::read(&sibling).unwrap()).is_err());
             let root = source.check().unwrap();
             let file = root.open_file(relative).unwrap();

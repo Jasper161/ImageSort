@@ -8,8 +8,8 @@ pub(super) fn local(root: &Root) -> io::Result<bool> {
     let mount = rustix::fs::fstatfs(root.handle())?;
     // Darwin returns the filesystem type in a NUL-terminated f_fstypename buffer.
     let kind = unsafe { CStr::from_ptr(mount.f_fstypename.as_ptr()) };
-    Ok(mount.f_flags & libc::MNT_LOCAL as u32 != 0
-        && matches!(kind.to_bytes(), b"apfs" | b"hfs" | b"exfat" | b"msdos"))
+    // Import recovery needs a stable identity from creation through rename and remount.
+    Ok(mount.f_flags & libc::MNT_LOCAL as u32 != 0 && matches!(kind.to_bytes(), b"apfs" | b"hfs"))
 }
 
 pub fn is_fixed(folder: &Folder) -> io::Result<bool> {

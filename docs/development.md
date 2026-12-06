@@ -34,9 +34,9 @@ plantuml -charset UTF-8 -tsvg docs/architecture.puml
 
 ## macOS Apple Silicon
 
-From the repository root on a Mac, use the build and test commands above. Run `bash scripts/test-macos-media.sh` to exercise a saved import across three processes. The script creates disposable APFS and exFAT source images, detaches each image, reattaches it read-only and verifies the copy and undo on the local destination.
+From the repository root on a Mac, use the build and test commands above. Run `bash scripts/test-macos-media.sh` to exercise a saved import across separate processes. The script writes camera fixtures to disposable APFS and exFAT images, mounts each read-only for the first scan, detaches it, then reattaches it to verify the copy and undo on the local destination.
 
-The [macOS workflow](../.github/workflows/macos.yml) runs these checks for pull requests and pushes to develop. A successful run provides the ad-hoc-signed development bundle in the **ImageSort-macOS-arm64** artifact. Public distribution with Developer ID and Apple notarization is a later release step.
+The [macOS workflow](../.github/workflows/macos.yml) runs these checks for pull requests and pushes to develop. When the runner exposes a Metal device, a smoke test launches the packaged executable and checks for a visible application window. A successful run provides the ad-hoc-signed development bundle in the **ImageSort-macOS-arm64** artifact. Public distribution with Developer ID and Apple notarization is a later release step.
 
 For an interactive smoke test on an Apple Silicon Mac, open the app, drag a Finder folder into each drop zone, copy a JPEG and paste it into Preview, reveal the original in Finder and export a copy through the save panel. Check Metal rendering and drop targets on a Retina display. Repeat the card session smoke test below with a physical SD card and compare the source and imported bytes.
 

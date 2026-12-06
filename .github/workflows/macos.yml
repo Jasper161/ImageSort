@@ -10,26 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  inspect-exfat-metadata:
-    runs-on: macos-15
-    steps:
-      - name: Observe file metadata across a read-only remount
-        run: |
-          cd "$(mktemp -d)"
-          hdiutil create -size 160m -fs ExFAT -volname ImageSort card.dmg
-          mkdir card
-          hdiutil attach -nobrowse -mountpoint "$PWD/card" card.dmg
-          mkdir card/DCIM
-          printf camera > card/DCIM/camera.JPG
-          observe() {
-            python3 -c 'import os; s=os.stat("card/DCIM/camera.JPG"); print("dev",s.st_dev,"ino",s.st_ino,"bytes",s.st_size,"modified",s.st_mtime_ns,"created",s.st_birthtime)'
-          }
-          observe
-          hdiutil detach "$PWD/card"
-          mkdir -p card
-          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/card" card.dmg
-          observe
-          hdiutil detach "$PWD/card"
   build-and-test:
     runs-on: macos-15
     timeout-minutes: 60
@@ -59,6 +39,8 @@ jobs:
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           ditto -c -k --keepParent "$app" ImageSort-arm64.zip
+      - name: Check the application window when Metal is available
+        run: swift scripts/test-macos-window.swift "$RUNNER_TEMP/ImageSort.app/Contents/MacOS/imagesort"
       - uses: actions/upload-artifact@v4
         with:
           name: ImageSort-macOS-arm64

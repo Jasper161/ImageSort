@@ -4,6 +4,8 @@ On the welcome screen, choose a **Source** and a separate **Destination**. Image
 
 Choose separate folder trees and a supported local destination. Two separate folders on a verified internal volume can share that volume. For a memory card or an unverified source volume, choose a different volume. On Linux, subvolumes on the same Btrfs filesystem count as one volume.
 
+On macOS, choose a local APFS or Mac OS Extended (HFS+) destination. An exFAT camera card can be a source. If macOS has not yet assigned a stable ID to a newly written photo, eject the card normally, reconnect it and rescan.
+
 Use the house icon next to the workflow tabs to reopen the welcome screen. **Back to workspace** returns to the current tab.
 
 **Keep** queues the selected originals for import. **Skip** advances the review, and you can go back and keep a skipped photo later.
