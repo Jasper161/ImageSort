@@ -2,6 +2,12 @@
 
 ImageSort is a desktop app for Windows and Linux, with an experimental Apple Silicon port, for reviewing photos on a camera card or in a local folder. It groups matching JPEG and RAW originals and copies the files you keep to a separate destination. You can review cached previews while the card is disconnected. The transfer queue saves accepted jobs and resumes eligible work after a restart.
 
+## Install on macOS (Apple Silicon)
+
+1. Download `ImageSort-<version>-macOS-arm64.pkg` from the Assets section of a [GitHub Release](https://github.com/Jasper161/ImageSort/releases).
+2. Open the downloaded `.pkg` and confirm the installation when prompted.
+3. Open **ImageSort** from **Applications** in Finder.
+
 ## Build and run
 
 Install stable Rust with Cargo, a native C compiler, and CMake. Put NASM on `PATH` for x86 and x64 builds of the bundled libjpeg-turbo decoder.
@@ -9,7 +15,7 @@ Install stable Rust with Cargo, a native C compiler, and CMake. Put NASM on `PAT
 - On **Windows**, use the Rust MSVC toolchain and install the Visual Studio C++ build tools and a Windows SDK. The viewer uses Direct3D 12.
 - On **Linux**, ImageSort runs on X11 and Wayland with a Vulkan or OpenGL driver. Source traversal needs Linux 5.6 or newer and a mounted `/proc`. **Save as…** uses the session's XDG Desktop Portal file chooser, and **Show file location** uses `xdg-open` from `xdg-utils`.
 
-- On **macOS** the experimental port targets Apple Silicon and uses Metal. Native builds need the Xcode Command Line Tools, stable Rust and CMake. The [macOS workflow](.github/workflows/macos.yml) builds and tests on an Apple Silicon runner and packages a development app. See the [macOS test instructions](docs/development.md#macos-apple-silicon).
+- On **macOS** the experimental port targets Apple Silicon and uses Metal. Native builds need the Xcode Command Line Tools, stable Rust and CMake. See the [macOS build and test instructions](docs/development.md#macos-apple-silicon).
 
 On Debian 12 x64, the native build packages are `build-essential`, `pkg-config`, `cmake`, `nasm`, `libwayland-dev`, and `libxkbcommon-dev`. Install `libxkbcommon-x11-0` for X11 sessions.
 

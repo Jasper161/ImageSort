@@ -5,6 +5,10 @@ on:
   push:
     branches: [develop]
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.build-and-test.outputs.version }}
 
 permissions:
   contents: read
@@ -13,6 +17,8 @@ jobs:
   build-and-test:
     runs-on: macos-15
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.bundle.outputs.version }}
     env:
       CARGO_PROFILE_RELEASE_DEBUG: "0"
     steps:
@@ -30,19 +36,36 @@ jobs:
       - name: Test card removal and recovery on APFS and exFAT
         run: bash scripts/test-macos-media.sh
       - name: Package development app
+        id: bundle
         run: |
+          package_id=$(cargo +stable pkgid --locked --manifest-path Source/Cargo.toml)
+          version=${package_id##*[@#]}
+          bundle_version=${version%%[-+]*}
           app="$RUNNER_TEMP/ImageSort.app"
           mkdir -p "$app/Contents/MacOS"
           cp Source/target/release/imagesort "$app/Contents/MacOS/"
           cp Source/assets/macos/Info.plist "$app/Contents/"
+          plutil -replace CFBundleShortVersionString -string "$bundle_version" "$app/Contents/Info.plist"
+          plutil -replace CFBundleVersion -string "$bundle_version" "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           ditto -c -k --keepParent "$app" ImageSort-arm64.zip
-      - name: Check the application window when Metal is available
-        run: swift scripts/test-macos-window.swift "$RUNNER_TEMP/ImageSort.app/Contents/MacOS/imagesort"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build and test the development installer
+        env:
+          VERSION: ${{ steps.bundle.outputs.version }}
+        run: |
+          pkg="ImageSort-$VERSION-macOS-arm64.pkg"
+          bash scripts/package-macos.sh "$RUNNER_TEMP/ImageSort.app" "$pkg"
+          bash scripts/test-macos-installer.sh "$pkg" "$RUNNER_TEMP/ImageSort.app"
       - uses: actions/upload-artifact@v4
         with:
           name: ImageSort-macOS-arm64
           path: ImageSort-arm64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImageSort-macOS-arm64-test-installer
+          path: ImageSort-${{ steps.bundle.outputs.version }}-macOS-arm64.pkg
           if-no-files-found: error

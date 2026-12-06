@@ -36,9 +36,31 @@ plantuml -charset UTF-8 -tsvg docs/architecture.puml
 
 From the repository root on a Mac, use the build and test commands above. Run `bash scripts/test-macos-media.sh` to exercise a saved import across separate processes. The script writes camera fixtures to disposable APFS and exFAT images, mounts each read-only for the first scan, detaches it, then reattaches it to verify the copy and undo on the local destination.
 
-The [macOS workflow](../.github/workflows/macos.yml) runs these checks for pull requests and pushes to develop. When the runner exposes a Metal device, a smoke test launches the packaged executable and checks for a visible application window. A successful run provides the ad-hoc-signed development bundle in the **ImageSort-macOS-arm64** artifact. Public distribution with Developer ID and Apple notarization is a later release step.
+The [macOS workflow](../.github/workflows/macos.yml) runs these checks for pull requests and pushes to `develop`. It also builds `ImageSort-<version>-macOS-arm64.pkg` from the ad-hoc-signed `ImageSort.app` using `pkgbuild` and `productbuild`. The package installs the app to `/Applications` using the existing bundle identifier. It takes its version from `Source/Cargo.toml` and uses the numeric version in the macOS bundle and installer metadata.
+
+The installer test runs `installer` twice on an Apple Silicon runner and launches the binary from `/Applications/ImageSort.app` after each installation. The `--check-installation` launch opens ImageSort's journal and reads its settings and import jobs without requiring a Metal device. The test records a completed import and non-default settings before reinstalling, then compares both records with the saved state. When Metal is available, the test also checks for a visible application window. The development bundle and the test installer are available in the successful Actions run as **ImageSort-macOS-arm64** and **ImageSort-macOS-arm64-test-installer**, respectively.
 
 For an interactive smoke test on an Apple Silicon Mac, open the app, drag a Finder folder into each drop zone, copy a JPEG and paste it into Preview, reveal the original in Finder and export a copy through the save panel. Check Metal rendering and drop targets on a Retina display. Repeat the card session smoke test below with a physical SD card and compare the source and imported bytes.
+
+### Release the macOS installer
+
+Create a GitHub Actions environment named `macos-release` under **Settings → Environments**. Restrict its deployment refs to trusted release tags, for example `v*` if all release tags use that prefix. Export the **Developer ID Application** and **Developer ID Installer** certificates with their private keys to a password-protected `.p12` in Keychain Access. Add these environment secrets.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATES_P12_BASE64` | Base64-encoded `.p12` containing both identities, for example `base64 -i signing.p12` on macOS |
+| `MACOS_CERTIFICATES_PASSWORD` | Password for the `.p12` export |
+| `MACOS_APPLICATION_IDENTITY` | Full signing identity beginning with `Developer ID Application: ` |
+| `MACOS_INSTALLER_IDENTITY` | Full signing identity beginning with `Developer ID Installer: ` |
+| `APPLE_NOTARY_ID` | Apple Account email for the Apple Developer team |
+| `APPLE_NOTARY_PASSWORD` | App-specific password for that Apple Account |
+| `APPLE_TEAM_ID` | Apple Developer team ID |
+
+1. Update the version in `Source/Cargo.toml` and `Source/Cargo.lock`. Tag a reviewed commit containing both macOS workflows. The tag must match the Cargo version, for example `v0.1.0` for version `0.1.0`.
+2. Publish the GitHub Release for that tag. The [macOS release workflow](../.github/workflows/macos-release.yml) reruns the build and installer tests for the tagged commit before accessing the release environment. The build and test job runs with read-only permissions and receives no Apple secrets.
+3. The release job imports the signing identities into a temporary keychain, signs the app with Hardened Runtime and signs the installer. It submits the `.pkg` to Apple with `notarytool`, staples and validates the accepted ticket, checks the package signature and Gatekeeper assessment, then installs the signed package and checks the installed app's signature and Gatekeeper assessment. After these checks, it attaches the `.pkg` directly to the release under **Assets**.
+
+If the Apple secrets are missing, download the test installer from the release run's Actions artifacts. To add the release download later, configure the secrets and rerun the release workflow. The test installer is for CI and does not appear under release assets. See the setup details in [Apple's notarization guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and [GitHub's signing guide](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
 
 ## Linux desktop smoke test
 

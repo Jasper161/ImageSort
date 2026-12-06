@@ -186,6 +186,30 @@ fn macos_card_image() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "scripts/test-macos-installer.sh prepares a clean runner and journal"]
+fn seed_macos_installer_state() {
+    assert_eq!(
+        std::env::var("IMAGESORT_SEED_INSTALLER_TEST").as_deref(),
+        Ok("1")
+    );
+    let mut journal = Journal::open(&super::journal::location().unwrap()).unwrap();
+    assert!(journal.list().unwrap().is_empty());
+    journal
+        .save_settings(super::Settings {
+            language: crate::language::Language::English,
+            ram_saving: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let fixture = Fixture::new();
+    let mut job = fixture.pair();
+    journal.accept(&job).unwrap();
+    successful(&mut journal, &mut job);
+}
+
 fn successful(journal: &mut Journal, job: &mut Job) {
     if let Err(failure) = perform(journal, job, |_| Ok(())) {
         panic!("import failed: {}", failure.error);

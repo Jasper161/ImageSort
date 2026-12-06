@@ -24,6 +24,17 @@ use eframe::egui;
 const MIN_WINDOW_SIZE: [f32; 2] = [520.0, 360.0];
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-installation")) {
+        import::check_installation()
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+        println!(
+            "ImageSort {} opened its import journal.",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+
     let icon = image::load_from_memory_with_format(
         include_bytes!("../assets/imagesort.ico"),
         image::ImageFormat::Ico,
