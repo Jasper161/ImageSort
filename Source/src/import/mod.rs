@@ -33,7 +33,7 @@ use journal::Journal;
 
 const SOURCE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn check_installation() -> io::Result<()> {
     let journal = Journal::open(&journal::location()?)?;
     journal.settings()?;

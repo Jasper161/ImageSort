@@ -24,7 +24,7 @@ use eframe::egui;
 const MIN_WINDOW_SIZE: [f32; 2] = [520.0, 360.0];
 
 fn main() -> eframe::Result {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-installation")) {
         import::check_installation()
             .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;

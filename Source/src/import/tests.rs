@@ -210,6 +210,37 @@ fn seed_macos_installer_state() {
     successful(&mut journal, &mut job);
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "the Windows installer test supplies a disposable fixture directory"]
+fn seed_windows_installer_state() {
+    let root = PathBuf::from(std::env::var_os("IMAGESORT_INSTALLER_FIXTURE").unwrap());
+    assert!(root.is_absolute());
+    fs::create_dir(&root).unwrap();
+    let photos = root.join("photos");
+    fs::create_dir(&photos).unwrap();
+    let mut journal = Journal::open(&root.join("state")).unwrap();
+    journal
+        .save_settings(super::Settings {
+            language: crate::language::Language::English,
+            ram_saving: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let fixture = Fixture::new();
+    let jpeg = crate::preview::tests::jpeg_fixture();
+    let mut job = Job::new(
+        Folder::read(&fixture.source).unwrap(),
+        Folder::read(&photos).unwrap(),
+        vec![fixture.file("camera.JPG", &jpeg)],
+    )
+    .unwrap();
+    journal.accept(&job).unwrap();
+    successful(&mut journal, &mut job);
+    assert_eq!(fs::read(photos.join("JPEG/camera.JPG")).unwrap(), jpeg);
+}
+
 fn successful(journal: &mut Journal, job: &mut Job) {
     if let Err(failure) = perform(journal, job, |_| Ok(())) {
         panic!("import failed: {}", failure.error);

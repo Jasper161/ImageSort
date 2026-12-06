@@ -10,7 +10,7 @@ Copy-Item -LiteralPath Source/target/release/imagesort.exe -Destination imagesor
 
 Use the toolchain described in `README.md`. The executable in the repository root is a local build artifact covered by `.gitignore`.
 
-If MSVC reports `C1902` during CMake's compiler check, retry from a Visual Studio Developer PowerShell with `CMAKE_GENERATOR=Ninja` and `_CL_=/Z7`. A temporary CMake toolchain file can set `CMAKE_TRY_COMPILE_CONFIGURATION` to `Release` for the probe and `WITH_CRT_DLL` to `ON` for TurboJPEG.
+If MSVC reports `C1902` during CMake's compiler check, retry from a Visual Studio Developer PowerShell with `CMAKE_GENERATOR=Ninja` and `_CL_=/Z7`. A temporary CMake toolchain file can set `CMAKE_TRY_COMPILE_CONFIGURATION` to `Release` for the probe. For Windows x64, keep TurboJPEG's `WITH_CRT_DLL` set to `OFF` to match Cargo's static CRT setting.
 
 # Knowledge graph
 

@@ -24,6 +24,39 @@ If MSVC reports `C1902` during CMake's compiler check, use the [Windows build wo
 
 Commit `Source/Cargo.lock` when dependencies change. Keep personal photos and manual test destinations outside the checkout. Rust build products and local ImageSort state are ignored by Git. The [architecture guide](architecture.adoc) maps the application modules and data flow.
 
+## Windows x64 installer
+
+Build in a Visual Studio x64 Developer PowerShell using the commands above. Install Inno Setup 6 (6.3 or newer). From the repository root, check the executable's normal and delay-load PE imports, then package it.
+
+```powershell
+./scripts/check-windows-dependencies.ps1
+./scripts/package-windows.ps1
+```
+
+The packaging script uses `ISCC.exe` from the default Inno Setup 6 location. Pass `-InnoCompiler <path>` for a different installation. The files `ImageSort-<version>-windows-x64-setup.exe` and `imagesort.exe` go to `Source/target/windows-dist` by default. Inno Setup uses a fixed `AppId` for install, update and removal. Its payload is just `imagesort.exe`, installed under `%LOCALAPPDATA%\Programs\ImageSort`. ImageSort keeps settings and the SQLite import journal under `%LOCALAPPDATA%\ImageSort` and puts imported photos in the destination selected by the user.
+
+The x64 MSVC target selects `crt-static`. Native code built with `cc`, including bundled SQLite and BLAKE3, uses the static runtime, and the bundled libjpeg-turbo defaults to `WITH_CRT_DLL=OFF`. Keep that setting when using a CMake toolchain file. The PE import check rejects the dynamic VC/UCRT imports, including `VCRUNTIME140.dll`, and checks that the remaining imports are Windows system libraries or API sets. Setup does not install a Visual C++ Redistributable.
+
+### Test the installer
+
+The [Windows workflow](../.github/workflows/windows.yml) builds on Windows x64 and tests on a separate fresh runner. It installs a `0.0.0` baseline made from the same commit with a distinguishable executable, checks the per-user registration and Start menu shortcut, then starts the installed app in `--check-installation` mode to exercise the loader and open the real journal. It restores a fixture with non-default settings and a completed import before installing the current package over the baseline. It checks the new executable, the updated version, and the contents of the fixture after update and uninstall. It also starts the standalone executable. Successful runs expose the unsigned installer and the standalone executable as separate Actions artifacts.
+
+Hosted runners can already contain the Redistributable. Their runtime detection and the PE import check are recorded in the job log. To exercise the Windows loader on a system without that runtime and check the actual Start menu launch, unpack the **ImageSort-windows-x64-installer-validation** artifact on a fresh Windows x64 desktop or VM. Use a standard user with a clean profile and run the following in PowerShell from the extracted directory.
+
+```powershell
+$setup = (Get-ChildItem ./current -Filter '*-setup.exe').FullName
+./test-windows-installer.ps1 -BaselineSetup ./baseline/ImageSort-0.0.0-windows-x64-setup.exe `
+  -Setup $setup -Standalone ./current/imagesort.exe -Fixture ./fixture -RequireNoRedistributable
+```
+
+The test checks for the v14 runtime files and registrations before installing anything. It launches the actual Start menu shortcut and waits for a window when run without `-Headless`.
+
+### Sign Windows candidates
+
+To sign with a certificate already available in the current user's certificate store, run `./scripts/package-windows.ps1 -SigningThumbprint <thumbprint>` with Windows SDK `signtool.exe` on `PATH`. The script signs the standalone executable before embedding it in Setup, then signs Setup. Both signatures use SHA-256 and an RFC 3161 timestamp and are verified before the candidates are distributed.
+
+For CI signing, create a protected `windows-signing` GitHub Actions environment limited to `develop`. Where an exportable signing identity is available, set `WINDOWS_SIGNING_PFX_BASE64` and `WINDOWS_SIGNING_PFX_PASSWORD` as environment secrets. Once the workflow is available on the default branch, dispatch it on `develop` with `sign` enabled. The signing job verifies and smoke-tests the signed candidates and uploads them as Actions artifacts. Release publication is a separate manual action performed only when explicitly requested.
+
 ## Architecture diagram
 
 Edit [architecture.puml](architecture.puml) and regenerate its SVG with PlantUML and Graphviz installed. The [architecture guide](architecture.adoc) embeds the SVG.

@@ -2,6 +2,14 @@
 
 ImageSort is a desktop app for Windows and Linux, with an experimental Apple Silicon port, for reviewing photos on a camera card or in a local folder. It groups matching JPEG and RAW originals and copies the files you keep to a separate destination. You can review cached previews while the card is disconnected. The transfer queue saves accepted jobs and resumes eligible work after a restart.
 
+## Install on Windows x64
+
+1. Download `ImageSort-<version>-windows-x64-setup.exe` from the Assets section of a [published GitHub Release](https://github.com/Jasper161/ImageSort/releases).
+2. Double-click the setup file and follow the prompts. Setup installs ImageSort for your Windows account and requires no administrator privileges.
+3. Open **ImageSort** from the **Start** menu. To uninstall, use **Settings → Apps → Installed apps**.
+
+For a directly runnable copy, download the separate `imagesort.exe` and open it. Both versions use your account's ImageSort settings and import history. Unsigned development builds are available from successful runs of the [Windows build](.github/workflows/windows.yml) under **Artifacts**.
+
 ## Install on macOS (Apple Silicon)
 
 1. Download `ImageSort-<version>-macOS-arm64.pkg` from the Assets section of a [GitHub Release](https://github.com/Jasper161/ImageSort/releases).
