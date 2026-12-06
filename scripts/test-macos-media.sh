@@ -25,7 +25,7 @@ test_phase() {
 for format in APFS ExFAT; do
     case_dir="$work/$format"
     mkdir -p "$case_dir" "$mount"
-    hdiutil create -quiet -size 160m -fs "$format" -volname ImageSortTest "$case_dir/card.dmg"
+    hdiutil create -size 160m -fs "$format" -volname ImageSort "$case_dir/card.dmg"
     hdiutil attach -nobrowse -mountpoint "$mount" "$case_dir/card.dmg"
     attached=true
     test_phase prepare
