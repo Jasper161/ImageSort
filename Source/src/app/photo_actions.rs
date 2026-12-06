@@ -34,6 +34,12 @@ impl PhotoTask {
         ctx: egui::Context,
         frame: &eframe::Frame,
     ) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let wayland = if matches!(action, PhotoAction::Copy) {
+            wayland_clipboard(frame, language)?
+        } else {
+            None
+        };
         let dialog = matches!(action, PhotoAction::Save).then(|| {
             let dialog = rfd::FileDialog::new()
                 .set_parent(frame)
@@ -53,7 +59,25 @@ impl PhotoTask {
             .name("photo-action".into())
             .spawn(move || {
                 let output = match action {
-                    PhotoAction::Copy => copy_image(&file, language, ram_saving).map(Some),
+                    PhotoAction::Copy => {
+                        copy_image(&file, language, ram_saving).and_then(|image| {
+                            #[cfg(target_os = "linux")]
+                            if let Some(clipboard) = wayland {
+                                return copy_wayland_png(&clipboard, &image)
+                                    .map(|()| None)
+                                    .map_err(|error| {
+                                        format!(
+                                            "{} {error}",
+                                            language.text(
+                                                "Could not copy the photo.",
+                                                "Foto konnte nicht kopiert werden."
+                                            )
+                                        )
+                                    });
+                            }
+                            Ok(Some(image))
+                        })
+                    }
                     PhotoAction::Save => dialog
                         .and_then(|dialog| dialog.save_file())
                         .map_or(Ok(None), |path| {
@@ -78,6 +102,46 @@ impl PhotoTask {
             })?;
         Ok(Self { result, modal })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_clipboard(
+    frame: &eframe::Frame,
+    language: Language,
+) -> io::Result<Option<smithay_clipboard::DataDevice>> {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let Ok(handle) = frame.display_handle() else {
+        return Ok(None);
+    };
+    match handle.as_raw() {
+        RawDisplayHandle::Wayland(display) => {
+            smithay_clipboard::DataDevice::for_display(display.display)
+                .map(Some)
+                .ok_or_else(|| {
+                    io::Error::other(language.text(
+                        "Wayland clipboard is unavailable.",
+                        "Wayland-Zwischenablage ist nicht verfügbar.",
+                    ))
+                })
+        }
+        _ => Ok(None),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn copy_wayland_png(
+    clipboard: &smithay_clipboard::DataDevice,
+    image: &ColorImage,
+) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, image.width() as u32, image.height() as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(bytemuck::cast_slice(&image.pixels))?;
+    writer.finish()?;
+    clipboard.store_png(bytes)
 }
 
 fn copy_image(
@@ -231,6 +295,21 @@ fn reveal(path: &Path, language: Language) -> io::Result<()> {
         CoUninitialize();
         result
     }
+}
+
+#[cfg(target_os = "macos")]
+fn reveal(path: &Path, language: Language) -> io::Result<()> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(path)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "{} {status}",
+            language.text("Finder reported", "Finder meldet")
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

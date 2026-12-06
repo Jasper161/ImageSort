@@ -1,13 +1,17 @@
 # ImageSort
 
-ImageSort is a Windows and Linux desktop app for reviewing photos on a camera card or in a local folder. It groups matching JPEG and RAW originals, lets you browse and decide what to keep, and copies your selections to a separate destination. You can review cached previews while the card is disconnected. The transfer queue saves accepted jobs and resumes eligible work after a restart.
+ImageSort is a desktop app for Windows and Linux, with an experimental Apple Silicon port, for reviewing photos on a camera card or in a local folder. It groups matching JPEG and RAW originals and copies the files you keep to a separate destination. You can review cached previews while the card is disconnected. The transfer queue saves accepted jobs and resumes eligible work after a restart.
 
 ## Build and run
 
 Install stable Rust with Cargo, a native C compiler, and CMake. Put NASM on `PATH` for x86 and x64 builds of the bundled libjpeg-turbo decoder.
 
 - On **Windows**, use the Rust MSVC toolchain and install the Visual Studio C++ build tools and a Windows SDK. The viewer uses Direct3D 12.
-- On **Linux**, use a Vulkan or OpenGL driver and an XDG Desktop Portal backend that supports file selection in your desktop session. Source traversal needs Linux 5.6 or newer and a mounted `/proc`. On Debian 12 x64, the native build packages used are `build-essential`, `pkg-config`, `cmake`, `nasm`, `libwayland-dev`, and `libxkbcommon-dev`.
+- On **Linux**, ImageSort runs on X11 and Wayland with a Vulkan or OpenGL driver. Source traversal needs Linux 5.6 or newer and a mounted `/proc`. **Save as…** uses the session's XDG Desktop Portal file chooser, and **Show file location** uses `xdg-open` from `xdg-utils`.
+
+- On **macOS** the experimental port targets Apple Silicon and uses Metal. Native builds need the Xcode Command Line Tools, stable Rust and CMake. The [macOS workflow](.github/workflows/macos.yml) builds and tests on an Apple Silicon runner and packages a development app. See the [macOS test instructions](docs/development.md#macos-apple-silicon).
+
+On Debian 12 x64, the native build packages are `build-essential`, `pkg-config`, `cmake`, `nasm`, `libwayland-dev`, and `libxkbcommon-dev`. Install `libxkbcommon-x11-0` for X11 sessions.
 
 Run ImageSort from the repository root.
 
@@ -17,9 +21,9 @@ cargo run --locked --manifest-path Source/Cargo.toml
 
 ## Review and import
 
-1. Choose a **Source** folder and a separate **Destination**.
-2. Browse with **Left** and **Right**. Press **Enter** to keep a photo or **Space** to skip it.
-3. Open **Transfers** to check progress or retry an import. Open **Imported photos** to browse completed imports.
+1. Select **Source** and **Destination** in the folder picker, or drag a folder onto the corresponding side of the window.
+2. Press **Enter** to keep the current photo or **Space** to skip it. By default, **Left** and **Right** also mark undecided photos as skipped when you move past them. Hold **Shift** to browse without changing decisions.
+3. Open **Transfers** to check progress, retry a transfer, or undo a completed import. Open **Imported photos** to browse completed imports.
 
 ## Repository layout
 
@@ -28,7 +32,8 @@ cargo run --locked --manifest-path Source/Cargo.toml
 | [`Source/`](Source/) | Rust application, tests, Cargo manifest and lockfile, and app assets |
 | [`docs/user-guide.md`](docs/user-guide.md) | Review controls, card sessions, and transfer recovery |
 | [`docs/development.md`](docs/development.md) | Formatting, automated tests, manual smoke tests, and performance benchmarks |
-| [`docs/architecture.adoc`](docs/architecture.adoc) | Source discovery, preview rendering, and import internals |
+| [`docs/architecture.adoc`](docs/architecture.adoc) | Application components, platform integration, preview rendering, and import recovery |
+| [`docs/architecture.puml`](docs/architecture.puml) | Editable PlantUML source for the component diagram |
 
 Run the repository checks from the same directory.
 

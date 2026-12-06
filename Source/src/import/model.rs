@@ -14,6 +14,9 @@ pub struct Folder {
     pub path: PathBuf,
     pub identity: FileIdentity,
     ancestors: Vec<FileIdentity>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    btrfs_uuid: Option<[u8; 16]>,
     #[serde(default)]
     pub fixed_source: bool,
 }
@@ -36,6 +39,8 @@ impl Folder {
             path,
             identity,
             ancestors,
+            #[cfg(target_os = "linux")]
+            btrfs_uuid: selected.btrfs_uuid(),
             fixed_source: false,
         })
     }
@@ -61,6 +66,14 @@ impl Folder {
         self.path == other.path && self.ancestors == other.ancestors
     }
 
+    pub fn same_volume(&self, other: &Self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let (Some(left), Some(right)) = (self.btrfs_uuid, other.btrfs_uuid) {
+            return left == right;
+        }
+        self.identity.0 == other.identity.0
+    }
+
     pub fn session_key(&self) -> String {
         // Use the volume marker, directory identity and path within the volume.
         // A drive letter or Linux mountpoint is only a location.
@@ -77,6 +90,27 @@ impl Folder {
         native_path::hash(&mut hash, relative.unwrap_or(&self.path).as_os_str());
         hash.finalize().to_hex().to_string()
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn btrfs_subvolumes_on_one_filesystem_share_the_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut source = Folder::read(temp.path()).unwrap();
+    let mut destination = source.clone();
+    source.btrfs_uuid = Some([1; 16]);
+    destination.identity.0 += 1;
+    destination.btrfs_uuid = source.btrfs_uuid;
+    assert!(source.same_volume(&destination));
+
+    destination.btrfs_uuid = Some([2; 16]);
+    assert!(!source.same_volume(&destination));
+
+    destination.identity.0 = source.identity.0;
+    destination.btrfs_uuid = None;
+    let saved = serde_json::to_string(&destination).unwrap();
+    let old_destination: Folder = serde_json::from_str(&saved).unwrap();
+    assert!(source.same_volume(&old_destination));
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

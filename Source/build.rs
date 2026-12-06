@@ -5,6 +5,16 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/imagesort.rc");
 
     let target = env::var("TARGET").expect("Cargo sets TARGET");
+    if target.ends_with("-apple-darwin") {
+        println!("cargo:rerun-if-changed=src/macos.m");
+        cc::Build::new()
+            .file("src/macos.m")
+            .flag("-fobjc-arc")
+            .compile("imagesort_macos");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        return;
+    }
     if !target.ends_with("-windows-msvc") {
         return;
     }

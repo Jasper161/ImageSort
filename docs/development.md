@@ -10,9 +10,43 @@ cargo test --locked --manifest-path Source/Cargo.toml
 cargo build --release --locked --manifest-path Source/Cargo.toml
 ```
 
-The release binary is `Source/target/release/imagesort.exe` on Windows and `Source/target/release/imagesort` on Linux. If the TurboJPEG build cannot find CMake or NASM, check that both commands are available in the same shell that runs Cargo.
+The release binary is `Source/target/release/imagesort.exe` on Windows and `Source/target/release/imagesort` on Linux and macOS. If TurboJPEG cannot find CMake or NASM, check that both commands are on `PATH` in the same shell that runs Cargo.
+
+On Windows, refresh the ignored executable in the repository root after changing build inputs or when preparing a fresh executable. Run these commands from a Visual Studio Developer PowerShell.
+
+```powershell
+cargo build --release --locked --manifest-path Source/Cargo.toml
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Copy-Item -LiteralPath Source/target/release/imagesort.exe -Destination imagesort.exe -Force
+```
+
+If MSVC reports `C1902` during CMake's compiler check, use the [Windows build workaround](../AGENTS.md#windows-executable).
 
 Commit `Source/Cargo.lock` when dependencies change. Keep personal photos and manual test destinations outside the checkout. Rust build products and local ImageSort state are ignored by Git. The [architecture guide](architecture.adoc) maps the application modules and data flow.
+
+## Architecture diagram
+
+Edit [architecture.puml](architecture.puml) and regenerate its SVG with PlantUML and Graphviz installed. The [architecture guide](architecture.adoc) embeds the SVG.
+
+```sh
+plantuml -charset UTF-8 -tsvg docs/architecture.puml
+```
+
+## macOS Apple Silicon
+
+From the repository root on a Mac, use the build and test commands above. Run `bash scripts/test-macos-media.sh` to exercise a saved import across separate processes. The script writes camera fixtures to disposable APFS and exFAT images, mounts each read-only for the first scan, detaches it, then reattaches it to verify the copy and undo on the local destination.
+
+The [macOS workflow](../.github/workflows/macos.yml) runs these checks for pull requests and pushes to develop. When the runner exposes a Metal device, a smoke test launches the packaged executable and checks for a visible application window. A successful run provides the ad-hoc-signed development bundle in the **ImageSort-macOS-arm64** artifact. Public distribution with Developer ID and Apple notarization is a later release step.
+
+For an interactive smoke test on an Apple Silicon Mac, open the app, drag a Finder folder into each drop zone, copy a JPEG and paste it into Preview, reveal the original in Finder and export a copy through the save panel. Check Metal rendering and drop targets on a Retina display. Repeat the card session smoke test below with a physical SD card and compare the source and imported bytes.
+
+## Linux desktop smoke test
+
+1. Run the release build once in an X11 session and once in a native Wayland session. Use two disposable folders and one valid JPEG.
+2. Drag the folders from the file manager onto the **Source** and **Destination** zones. Move a dragged folder out of the window and check that the overlay clears. Repeat folder selection through the picker.
+3. Right-click the JPEG and choose **Copy**. Paste it into an image editor, or read the PNG with `xclip -selection clipboard -target image/png -out` on X11 or `wl-paste --type image/png` on Wayland.
+4. Choose **Save as…** and use the portal dialog to select an unused name. Compare the saved bytes with the original. Verify that **Show file location** opens the containing folder.
+5. On a fixed Btrfs volume, use separate source and destination directories in one subvolume and verify the import. On removable Btrfs media, check that ImageSort requires a different destination volume, including when you select a different subvolume on the same media.
 
 ## Viewer smoke test
 

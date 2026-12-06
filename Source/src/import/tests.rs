@@ -117,6 +117,75 @@ fn perform(journal: &mut Journal, job: &mut Job, hooks: impl Hooks) -> Result<()
 #[path = "viewer_benchmark.rs"]
 mod viewer_benchmark;
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "scripts/test-macos-media.sh supplies a disposable mounted image"]
+fn macos_card_image() {
+    let work = PathBuf::from(std::env::var_os("IMAGESORT_MEDIA_TEST").unwrap());
+    let mount = PathBuf::from(std::env::var_os("IMAGESORT_MEDIA_MOUNT").unwrap());
+    let mut journal = Journal::open(&work.join("journal")).unwrap();
+    let card = mount.join("DCIM");
+    let relative = Path::new("camera.JPG");
+    let bytes = b"original on a removable volume";
+    let destination = work.join("copies");
+    match std::env::var("IMAGESORT_MEDIA_PHASE").unwrap().as_str() {
+        "seed" => {
+            fs::create_dir(&card).unwrap();
+            fs::create_dir(mount.join("other")).unwrap();
+            fs::write(card.join(relative), bytes).unwrap();
+            let fresh = fs::File::open(card.join(relative)).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            if matches!(fresh.metadata().unwrap().ino(), 0 | u64::MAX) {
+                assert!(file_identity(&fresh).is_err());
+            }
+        }
+        "prepare" => {
+            fs::create_dir(&destination).unwrap();
+            let source = Folder::read(&card).unwrap();
+            assert!(!super::destination::is_fixed(&source).unwrap());
+            assert!(super::validate_pair(&source, &Folder::read(&mount).unwrap()).is_err());
+            let sibling = mount.join("other");
+            assert!(super::validate_pair(&source, &Folder::read(&sibling).unwrap()).is_err());
+            let root = source.check().unwrap();
+            let file = root.open_file(relative).unwrap();
+            let metadata = file.metadata().unwrap();
+            let member = SourceFile {
+                kind: Kind::Jpeg,
+                relative: relative.into(),
+                len: metadata.len(),
+                modified: metadata.modified().unwrap(),
+                identity: file_identity(&file).unwrap(),
+            };
+            let target = Folder::read(&destination).unwrap();
+            super::validate_pair(&source, &target).unwrap();
+            journal
+                .accept(&Job::new(source, target, vec![member]).unwrap())
+                .unwrap();
+        }
+        "offline" => {
+            let mut job = journal.list().unwrap().remove(0);
+            assert!(
+                matches!(perform(&mut journal, &mut job, |_| Ok(())), Err(failure) if failure.waiting)
+            );
+            assert!(!destination.join("JPEG/camera.JPG").exists());
+        }
+        "resume" => {
+            let mut job = journal.list().unwrap().remove(0);
+            assert_eq!(
+                job.source.session_key(),
+                Folder::read(&card).unwrap().session_key()
+            );
+            successful(&mut journal, &mut job);
+            let copy = destination.join("JPEG/camera.JPG");
+            assert_eq!(fs::read(&copy).unwrap(), bytes);
+            super::transfer::undo(&job).unwrap();
+            assert!(!copy.exists());
+            assert_eq!(fs::read(card.join(relative)).unwrap(), bytes);
+        }
+        phase => panic!("Unknown disk image test phase {phase}"),
+    }
+}
+
 fn successful(journal: &mut Journal, job: &mut Job) {
     if let Err(failure) = perform(journal, job, |_| Ok(())) {
         panic!("import failed: {}", failure.error);
@@ -613,7 +682,7 @@ fn disk_full_during_staging_preserves_acceptance_and_retries_from_zero() {
             assert!(partial > 0 && partial < bytes.len());
             #[cfg(windows)]
             let disk_full = 112;
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             let disk_full = 28;
             Err(io::Error::from_raw_os_error(disk_full))
         }
@@ -670,7 +739,7 @@ fn capacity_check_counts_both_members_before_staging_either() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn private_journal_preserves_existing_jobs_and_tightens_permissions() {
     use std::os::unix::fs::PermissionsExt;
@@ -1763,7 +1832,7 @@ fn interrupted_publication_does_not_adopt_a_foreign_identical_file() {
     assert_eq!(fs::read(foreign).unwrap(), b"JPEG bytes");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn destination_replaced_with_link_cannot_redirect_publication_into_source() {
     let fixture = Fixture::new();

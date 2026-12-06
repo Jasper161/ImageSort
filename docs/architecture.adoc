@@ -2,9 +2,15 @@
 :toc: macro
 :toclevels: 2
 
-ImageSort is a Rust desktop application for reviewing JPEG and RAW photos and copying selected originals to a separate destination. The application targets Windows and Linux. See the link:../README.md[README] for build requirements and link:development.md[Development] for verification commands and fixtures.
+ImageSort is a Rust desktop application for reviewing JPEG and RAW photos and copying selected originals to a separate destination. The application targets Windows and Linux and has an experimental Apple Silicon port. See the link:../README.md[README] for build requirements and link:development.md[Development] for verification commands and fixtures.
 
 toc::[]
+
+== Overview
+
+image::architecture.svg["ImageSort component diagram showing the UI, preview and import paths, and local storage"]
+
+The UI receives scan batches and previews from background workers, and sends review and import commands to the import coordinator. The link:architecture.puml[PlantUML source] can be regenerated with the command in link:development.md#architecture-diagram[Development].
 
 == Components
 
@@ -13,7 +19,10 @@ toc::[]
 |Module |Responsibility
 
 |`app.rs`, `app/`, `ui.rs`, `theme.rs`, `language.rs`
-|The `eframe`/`egui` application owns folder selection, settings, source review, the imported gallery, and the transfer list. `wgpu` renders the interface and preview textures.
+|The `eframe`/`egui` application owns Home, folder selection, settings, source review, the imported gallery, and the transfer list. `wgpu` renders the interface and preview textures.
+
+|`app/folder_picker.rs`, `app/folder_drop.rs`, `app/photo_actions.rs`
+|The folder picker lists folders on a background worker. Folder drops, clipboard images, the export dialog, and file-manager actions use the desktop integration described below.
 
 |`catalog.rs`, `workers.rs`, `source/`
 |The scanner discovers photos in the background and reports directory batches. The catalog groups native filenames into review records. Platform adapters open and validate source files.
@@ -24,14 +33,22 @@ toc::[]
 |`browse.rs`, `cache.rs`, `preview.rs`, `preview_disk.rs`
 |The browser schedules current-photo and speculative work. TurboJPEG decodes JPEGs, `kamadak-exif` supplies JPEG metadata, and `preview/camera_raw.rs` handles RAW previews through `rawler`. The caches retain reusable bytes and pixels.
 
-|`viewer.rs`, `app/session/`
-|The viewer manages fit, pan, zoom, and visible detail. The session owns selection, review state, filmstrip and gallery views, and preview textures.
+|`viewer.rs`, `app/session.rs`, `app/session/`, `app/gallery.rs`
+|The viewer manages fit, pan, zoom, and visible detail. The session owns selection, review state, the filmstrip, the grid, and preview textures. The imported gallery groups completed jobs by destination and reads verified published copies.
 
 |`import/`
-|The coordinator records user decisions in SQLite, runs transfers, and reconciles incomplete work. Platform-specific destination adapters validate paths and provide no-replace publication.
+|The coordinator records user decisions and job state in the SQLite journal, launches transfer workers, and reconciles incomplete work. Transfer workers send checkpoints to the coordinator and wait for confirmation when a checkpoint must be durable. Platform-specific destination adapters validate paths and publish files under unused names.
 |===
 
 Module paths in this table are relative to link:../Source/src/[Source/src].
+
+== Desktop integration
+
+ImageSort uses Direct3D 12 on Windows, Vulkan or OpenGL on Linux and Metal on macOS. The app supplies its own title bar and uses the window backend for move, resize, and maximize. The in-app source and destination picker reads Linux mounts from `/proc/self/mountinfo`. The separate **Save as…** dialog uses `rfd` and the XDG Desktop Portal on Linux.
+
+On Windows, macOS and X11, the app uses native file-drop events and obtains the cursor position from the window system. On Wayland, a link:../Source/vendor/smithay-clipboard/IMAGESORT.md[local Smithay Clipboard extension] adds file drops and PNG clipboard images to eframe's existing Wayland data device. Drops must contain a single local directory. ImageSort uses the reported surface position to choose the source or destination zone.
+
+Photo actions have their own background worker. **Copy** decodes the JPEG for the system clipboard. **Save as…** stages and publishes a byte-for-byte export through the destination adapter. **Show file location** uses Explorer on Windows, Finder on macOS and `xdg-open` on Linux.
 
 == Source discovery and sessions
 
@@ -45,19 +62,23 @@ The journal stores the source folder identity, known catalog, review position, e
 
 . The session requests the current file and representation through the browser. Foreground source reads take priority, with periodic slots for scans and transfers. Source reads and destination writes use separate phases so a transfer does not hold the read permit during writes or syncs.
 . An embedded JPEG thumbnail can appear while the fit preview decodes. The fit decoder chooses a scale for the physical viewport and applies EXIF orientation. RAW previews use an embedded image when available and can fall back to rendering the sensor data on supported cameras.
-. The session uploads the fit preview and requests visible JPEG detail as zoom changes. At 100%, one oriented JPEG pixel maps to one physical display pixel. The fit preview remains visible while detail loads. Cropped detail decoding has a 512 MiB work budget. Full-image fallback has a 256 MiB budget.
+. The session uploads the fit preview and requests visible detail as zoom changes. At 100%, one oriented image pixel maps to one physical display pixel when native detail is available. The fit preview remains visible while detail loads. JPEG cropped detail decoding has a 512 MiB work budget and its full-image fallback has a 256 MiB budget. For supported RAW files, the browser can keep a developed sensor image and request visible regions from it.
 . The browser preloads JPEG previews in the direction of travel. At the start of a source session, the fit cache budget is based on available RAM, reaching 512 MiB at 4 GiB available and 1 GiB at 8 GiB available. Lookahead is capped at 256 records in normal mode and eight in RAM-saving mode. The session prepares one speculative texture per idle frame, prioritizing the next two photos and the neighbor behind. Transfers pause fit preloading.
 
-Displayed fit previews can be saved losslessly in the on-disk cache. The session, native path, file identity, size, modification time, and viewport identify an entry. Online reuse validates the original's version. Offline reuse checks the cached data and may choose a nearby viewport size. The cache evicts least recently used entries at its 2 GiB or 2,048-entry limit. Older path-keyed entries can still be used online and saved under the session key when shown.
+Displayed fit previews can be saved losslessly in the on-disk cache. The session, native path, file identity, size, modification time, and viewport identify an entry. Online reuse validates the original's version. Offline reuse checks the cached data and may choose a nearby viewport size. The cache evicts least recently used entries to stay within its configured byte limit and 2,048-entry cap. The default byte limit is 2 GiB and can be set from 512 MiB to 8 GiB. Older path-keyed entries can still be used online and saved under the session key when shown.
 
 == Import, publication, and recovery
 
-. *Record acceptance.* The coordinator freezes the selected original members and destination. A single writer commits the job to SQLite using WAL and `synchronous=FULL` before it enters the transfer queue. The database enforces job uniqueness for active acceptances. Folder validation rejects overlapping source and destination trees and a destination on the same volume as a removable source.
+. *Record acceptance.* The coordinator freezes the selected original members and destination. A single writer commits the job to SQLite using WAL and `synchronous=FULL` before it enters the transfer queue. The database enforces job uniqueness for active acceptances. Folder validation rejects overlapping folder trees and requires a different destination volume for removable or unverified sources.
 . *Choose output paths.* Imports preserve native basenames under `JPEG/` and `RAW/`. If a basename is occupied, paired members receive matching collision subfolders under their respective format directories.
 . *Stage originals.* Each member is copied in 512 KiB chunks to an exclusive temporary file beside its intended output. The worker checks source identity and version, counts bytes, computes a BLAKE3 digest, syncs the staged file, and records its identity and digest. All members must be staged before any member publishes. Embedded metadata is preserved through byte-for-byte copying. Filesystem timestamps, permissions, and extended attributes are outside that contract.
-. *Publish without replacing existing outputs.* The destination adapter revalidates identity and containment and publishes each member independently. Linux uses `renameat2` with `RENAME_NOREPLACE` and syncs affected directories. Windows uses same-volume `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`. If another process claims a name, the job retains any member already published and reports the conflict. The coordinator records completion after all members have published.
+. *Publish without replacing existing outputs.* The destination adapter revalidates identity and containment and publishes each member independently. Linux uses `renameat2` with `RENAME_NOREPLACE` and syncs affected directories. macOS uses Darwin's exclusive rename through `renameatx_np` with `RENAME_EXCL`. Windows uses same-volume `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`. If another process claims a name, the job retains any member already published and reports the conflict. The coordinator records completion after all members have published.
 . *Reconcile on restart or retry.* The worker checks the recorded stage and final paths. It verifies identity and the recorded bytes and digest before adopting a final file after an interrupted publish. Incomplete members are copied from byte zero. The app removes only temporary files it can identify as belonging to the job. Fully staged imports can finish while the source is absent.
 . *Undo when requested.* The coordinator records the undo before moving verified published copies into an `ImageSort-Undo/` directory inside the original destination. It makes the photo available to review again after the undo completes. A changed output or uncertain ownership is reported as a conflict.
+
+On macOS, directory enumeration and child opens use directory descriptors. Each open checks the device of its parent and refuses symlinks. File identities combine a volume UUID marker with the inode. The adapter rejects placeholder inodes that Darwin can expose for freshly written exFAT files. Writable destinations use APFS or HFS+ so that staged files have persistent identities. Foundation volume properties determine whether a source is internal and non-removable. The picker lists mounted directories under `/Volumes`.
+
+On Linux, ordinary volume checks use the device ID. Btrfs uses the filesystem UUID to compare folders across subvolumes, while file and directory checks still use their native device and inode identities. The Linux adapter inspects the filesystem's backing devices in sysfs to determine whether it is internal. If the device information is incomplete, the source is treated as unverified. Older saved folders without a Btrfs UUID retain the device-ID comparison until they are read again.
 
 This destination contains two imports with the same basename.
 

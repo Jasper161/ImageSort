@@ -47,11 +47,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ImageSort",
         options,
-        Box::new(move |creation| Ok(Box::new(app::ImageSort::new(&creation.egui_ctx, &icon)))),
+        Box::new(move |creation| Ok(Box::new(app::ImageSort::new(creation, &icon)))),
     )
 }
 
 #[test]
 fn enables_a_native_wgpu_backend() {
     assert!(!wgpu::Instance::enabled_backend_features().is_empty());
+    #[cfg(target_os = "macos")]
+    assert!(wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::METAL));
 }
