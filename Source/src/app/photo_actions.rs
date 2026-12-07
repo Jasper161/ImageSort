@@ -59,25 +59,13 @@ impl PhotoTask {
             .name("photo-action".into())
             .spawn(move || {
                 let output = match action {
-                    PhotoAction::Copy => {
-                        copy_image(&file, language, ram_saving).and_then(|image| {
-                            #[cfg(target_os = "linux")]
-                            if let Some(clipboard) = wayland {
-                                return copy_wayland_png(&clipboard, &image)
-                                    .map(|()| None)
-                                    .map_err(|error| {
-                                        format!(
-                                            "{} {error}",
-                                            language.text(
-                                                "Could not copy the photo.",
-                                                "Foto konnte nicht kopiert werden."
-                                            )
-                                        )
-                                    });
-                            }
-                            Ok(Some(image))
-                        })
-                    }
+                    PhotoAction::Copy => prepare_clipboard_image(
+                        &file,
+                        language,
+                        ram_saving,
+                        #[cfg(target_os = "linux")]
+                        wayland.as_ref(),
+                    ),
                     PhotoAction::Save => dialog
                         .and_then(|dialog| dialog.save_file())
                         .map_or(Ok(None), |path| {
@@ -102,6 +90,29 @@ impl PhotoTask {
             })?;
         Ok(Self { result, modal })
     }
+}
+
+fn prepare_clipboard_image(
+    file: &OriginalFile,
+    language: Language,
+    ram_saving: bool,
+    #[cfg(target_os = "linux")] wayland: Option<&smithay_clipboard::DataDevice>,
+) -> Result<Option<ColorImage>, String> {
+    let image = copy_image(file, language, ram_saving)?;
+    #[cfg(target_os = "linux")]
+    if let Some(clipboard) = wayland {
+        copy_wayland_png(clipboard, &image).map_err(|error| {
+            format!(
+                "{} {error}",
+                language.text(
+                    "Could not copy the photo.",
+                    "Foto konnte nicht kopiert werden."
+                )
+            )
+        })?;
+        return Ok(None);
+    }
+    Ok(Some(image))
 }
 
 #[cfg(target_os = "linux")]

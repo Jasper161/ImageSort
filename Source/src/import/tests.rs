@@ -117,6 +117,50 @@ fn perform(journal: &mut Journal, job: &mut Job, hooks: impl Hooks) -> Result<()
 #[path = "viewer_benchmark.rs"]
 mod viewer_benchmark;
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "the Linux workflow mounts a disposable Btrfs filesystem"]
+fn legacy_btrfs_destination_is_rejected_after_reload() {
+    let mount = PathBuf::from(std::env::var_os("IMAGESORT_BTRFS_TEST").unwrap());
+    let mut fixture = Fixture::new();
+    fixture.source = mount.join("source");
+    fs::create_dir_all(fixture.source.join("DCIM/100MEDIA")).unwrap();
+    let member = fixture.file("camera.JPG", b"original on a removable Btrfs volume");
+    let source = Folder::read(&fixture.source).unwrap();
+    let destination = Folder::read(&mount.join("destination")).unwrap();
+    assert_ne!(source.identity.0, destination.identity.0);
+
+    let mut legacy = serde_json::to_value(&destination).unwrap();
+    assert!(
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("btrfs_uuid")
+            .is_some()
+    );
+    let legacy: Folder = serde_json::from_value(legacy).unwrap();
+    let mut job = Job::new(source.clone(), legacy.clone(), vec![member]).unwrap();
+    job.state = State::Deferred;
+    {
+        let mut journal = fixture.open();
+        journal.save_destination(&legacy).unwrap();
+        journal.accept(&job).unwrap();
+    }
+
+    let journal = fixture.open();
+    let saved = journal.last_destination().unwrap().unwrap();
+    let error = super::validate_pair(&source, &saved).unwrap_err();
+    assert!(error.to_string().contains("different volume"));
+
+    let mut job = journal.list().unwrap().remove(0);
+    let root = source.check().unwrap();
+    let error = super::verify_intent(&root, &source, &job).unwrap_err();
+    assert!(error.to_string().contains("different volume"));
+
+    job.destination = Folder::read(&fixture.target).unwrap();
+    super::verify_intent(&root, &source, &job).unwrap();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "scripts/test-macos-media.sh supplies a disposable mounted image"]

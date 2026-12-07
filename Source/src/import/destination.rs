@@ -102,7 +102,7 @@ pub fn save_copy(
             "Wähle einen Ordner außerhalb der Quelle.",
         )));
     }
-    if !source.fixed_source && source.same_volume(&destination) {
+    if !source.fixed_source && source.shares_volume_with_destination(&destination)? {
         return Err(io::Error::other(language.text(
             "Choose a different drive from the source card.",
             "Wähle ein anderes Laufwerk als die Quellkarte.",

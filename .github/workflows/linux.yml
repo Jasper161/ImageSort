@@ -1,0 +1,46 @@
+name: Linux x64
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake nasm pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 btrfs-progs
+          rustup update stable --no-self-update
+          rustup component add --toolchain stable rustfmt clippy
+      - name: Check formatting and lint
+        run: |
+          cargo +stable fmt --manifest-path Source/Cargo.toml --check
+          cargo +stable clippy --release --locked --manifest-path Source/Cargo.toml --all-targets
+      - name: Build and test
+        run: |
+          cargo +stable build --release --locked --manifest-path Source/Cargo.toml
+          cargo +stable test --release --locked --manifest-path Source/Cargo.toml
+      - name: Test restored destinations on Btrfs subvolumes
+        run: |
+          work=$(mktemp -d)
+          mount_dir="$work/mount"
+          trap 'if mountpoint -q "$mount_dir"; then sudo umount "$mount_dir" || exit; fi; rm -rf "$work"' EXIT
+          mkdir "$mount_dir"
+          truncate -s 256M "$work/card.img"
+          mkfs.btrfs -q "$work/card.img"
+          sudo mount -o loop "$work/card.img" "$mount_dir"
+          sudo btrfs subvolume create "$mount_dir/source"
+          sudo btrfs subvolume create "$mount_dir/destination"
+          sudo chown "$(id -u):$(id -g)" "$mount_dir/source"
+          IMAGESORT_BTRFS_TEST="$mount_dir" cargo +stable test --release --locked \
+            --manifest-path Source/Cargo.toml import::tests::legacy_btrfs_destination_is_rejected_after_reload \
+            -- --exact --ignored

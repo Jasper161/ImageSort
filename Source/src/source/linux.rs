@@ -43,11 +43,11 @@ impl Root {
         &self.0
     }
 
-    pub(crate) fn btrfs_uuid(&self) -> Option<[u8; 16]> {
-        if fstatfs(self.handle()).ok()?.f_type as u32 == BTRFS_MAGIC {
-            return btrfs_info(self.handle()).ok().map(|info| info.uuid);
+    pub(crate) fn btrfs_uuid(&self) -> io::Result<Option<[u8; 16]>> {
+        if fstatfs(self.handle())?.f_type as u32 == BTRFS_MAGIC {
+            return Ok(Some(btrfs_info(self.handle())?.uuid));
         }
-        None
+        Ok(None)
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {

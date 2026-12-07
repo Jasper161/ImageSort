@@ -40,7 +40,7 @@ impl Folder {
             identity,
             ancestors,
             #[cfg(target_os = "linux")]
-            btrfs_uuid: selected.btrfs_uuid(),
+            btrfs_uuid: selected.btrfs_uuid()?,
             fixed_source: false,
         })
     }
@@ -66,12 +66,19 @@ impl Folder {
         self.path == other.path && self.ancestors == other.ancestors
     }
 
-    pub fn same_volume(&self, other: &Self) -> bool {
+    pub(super) fn shares_volume_with_destination(&self, destination: &Self) -> io::Result<bool> {
+        let same_device = self.identity.0 == destination.identity.0;
         #[cfg(target_os = "linux")]
-        if let (Some(left), Some(right)) = (self.btrfs_uuid, other.btrfs_uuid) {
-            return left == right;
+        if let Some(source_uuid) = self.btrfs_uuid {
+            let destination_uuid = match destination.btrfs_uuid {
+                Some(uuid) => Some(uuid),
+                None if same_device => return Ok(true),
+                // Older journals omitted the UUID. st_dev can differ within one Btrfs volume.
+                None => destination.check()?.btrfs_uuid()?,
+            };
+            return Ok(destination_uuid == Some(source_uuid));
         }
-        self.identity.0 == other.identity.0
+        Ok(same_device)
     }
 
     pub fn session_key(&self) -> String {
@@ -101,16 +108,20 @@ fn btrfs_subvolumes_on_one_filesystem_share_the_volume() {
     source.btrfs_uuid = Some([1; 16]);
     destination.identity.0 += 1;
     destination.btrfs_uuid = source.btrfs_uuid;
-    assert!(source.same_volume(&destination));
+    assert!(source.shares_volume_with_destination(&destination).unwrap());
 
     destination.btrfs_uuid = Some([2; 16]);
-    assert!(!source.same_volume(&destination));
+    assert!(!source.shares_volume_with_destination(&destination).unwrap());
 
     destination.identity.0 = source.identity.0;
     destination.btrfs_uuid = None;
     let saved = serde_json::to_string(&destination).unwrap();
     let old_destination: Folder = serde_json::from_str(&saved).unwrap();
-    assert!(source.same_volume(&old_destination));
+    assert!(
+        source
+            .shares_volume_with_destination(&old_destination)
+            .unwrap()
+    );
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -307,12 +307,10 @@ fn restart_offline_displays_a_versioned_snapshot_and_rejects_corrupt_pixels() {
     let folder = Folder::read(&card).unwrap();
     let ctx = egui::Context::default();
     let scanner = Workers::start(card.clone(), Some(folder.identity), ctx.clone()).unwrap();
-    let record = loop {
-        match scanner.scans.recv_timeout(Duration::from_secs(5)).unwrap() {
-            ScanEvent::Records(mut records) => break records.remove(0),
-            ScanEvent::Warning { error, .. } => panic!("{error}"),
-            ScanEvent::Finished => panic!("missing test JPEG"),
-        }
+    let record = match scanner.scans.recv_timeout(Duration::from_secs(5)).unwrap() {
+        ScanEvent::Records(mut records) => records.remove(0),
+        ScanEvent::Warning { error, .. } => panic!("{error}"),
+        ScanEvent::Finished => panic!("missing test JPEG"),
     };
     drop(scanner);
     let key = Key {
