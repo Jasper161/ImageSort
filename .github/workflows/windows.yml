@@ -48,18 +48,20 @@ jobs:
           exit $LASTEXITCODE
       - name: Package the installer and portable executable
         run: |
+          cargo +stable install --version 0.9.3 --locked --features cli cargo-about
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dist = Join-Path $env:RUNNER_TEMP 'windows-validation'
+          ./scripts/package-windows.ps1 -OutputDirectory "$dist/current"
           $source = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'baseline-source')
           $olderExe = Join-Path $source.FullName 'imagesort.exe'
           Copy-Item Source/target/release/imagesort.exe -Destination $olderExe
           # A test-only overlay makes the baseline executable distinguishable by hash.
           $file = [IO.File]::Open($olderExe, [IO.FileMode]::Append)
           try { $file.WriteByte(0) } finally { $file.Dispose() }
-          ./scripts/package-windows.ps1 -Version '0.0.0' -Executable $olderExe -OutputDirectory "$dist/baseline"
+          ./scripts/package-windows.ps1 -Version '0.0.0' -Executable $olderExe -OutputDirectory "$dist/baseline" `
+            -LicenseDirectory "$dist/current/Licenses"
           Remove-Item -LiteralPath "$dist/baseline/imagesort.exe"
-          $packageId = cargo +stable pkgid --locked --manifest-path Source/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/package-windows.ps1 -Version (($packageId -split '[@#]')[-1]) -OutputDirectory "$dist/current"
+          Remove-Item -LiteralPath "$dist/baseline/ImageSort-0.0.0-windows-x64-portable.zip"
           Copy-Item -LiteralPath "$env:RUNNER_TEMP/installer-fixture" -Destination "$dist/fixture" -Recurse
           Copy-Item scripts/test-windows-installer.ps1 -Destination $dist
       - uses: actions/upload-artifact@v4
@@ -89,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ImageSort-windows-x64-test-portable
-          path: current/imagesort.exe
+          path: current/*-portable.zip
           if-no-files-found: error
 
   sign:
@@ -132,7 +134,8 @@ jobs:
             $env:PATH = (Split-Path -Parent $signTool) + ';' + $env:PATH
             $version = (Get-ChildItem validation/current -Filter '*-setup.exe').VersionInfo.ProductVersion.Trim()
             ./scripts/package-windows.ps1 -Version $version -Executable validation/current/imagesort.exe `
-              -OutputDirectory signed -SigningThumbprint $certificate.Thumbprint
+              -OutputDirectory signed -SigningThumbprint $certificate.Thumbprint `
+              -LicenseDirectory validation/current/Licenses
           } finally {
             if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx }
             if ($certificate) { Remove-Item -LiteralPath "Cert:/CurrentUser/My/$($certificate.Thumbprint)" }
@@ -145,5 +148,7 @@ jobs:
         if: steps.sign.outputs.ready == 'true'
         with:
           name: ImageSort-windows-x64-signed-candidates
-          path: signed/*.exe
+          path: |
+            signed/*-setup.exe
+            signed/*-portable.zip
           if-no-files-found: error

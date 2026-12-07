@@ -7,39 +7,41 @@ Install the native tools listed in the [README](../README.md), then run these co
 ```sh
 cargo fmt --manifest-path Source/Cargo.toml --check
 cargo test --locked --manifest-path Source/Cargo.toml
+cargo clippy --locked --manifest-path Source/Cargo.toml --all-targets
 cargo build --release --locked --manifest-path Source/Cargo.toml
 ```
 
 The release binary is `Source/target/release/imagesort.exe` on Windows and `Source/target/release/imagesort` on Linux and macOS. If TurboJPEG cannot find CMake or NASM, check that both commands are on `PATH` in the same shell that runs Cargo.
 
-On Windows, refresh the ignored executable in the repository root after changing build inputs or when preparing a fresh executable. Run these commands from a Visual Studio Developer PowerShell.
+Pass a test name or module prefix to Cargo for focused work. For example, run `cargo test --locked --manifest-path Source/Cargo.toml import::tests::` for import and recovery tests. The [project map](project-map.md) links to other test locations.
 
-```powershell
-cargo build --release --locked --manifest-path Source/Cargo.toml
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Copy-Item -LiteralPath Source/target/release/imagesort.exe -Destination imagesort.exe -Force
-```
+The [Linux workflow](../.github/workflows/linux.yml) checks formatting, Clippy, release builds and tests. It also runs the journal regression test on a disposable Btrfs filesystem with separate subvolumes. The [Windows](../.github/workflows/windows.yml) and [macOS](../.github/workflows/macos.yml) workflows test their native builds and installers.
 
-If MSVC reports `C1902` during CMake's compiler check, use the [Windows build workaround](../AGENTS.md#windows-executable).
+Commit `Source/Cargo.lock` when dependencies change. Keep personal photos and manual test destinations outside the checkout. Rust build products and local ImageSort state are ignored by Git.
 
-Commit `Source/Cargo.lock` when dependencies change. Keep personal photos and manual test destinations outside the checkout. Rust build products and local ImageSort state are ignored by Git. The [architecture guide](architecture.adoc) maps the application modules and data flow.
+## Windows release build
+
+Follow the [release build and executable refresh](../AGENTS.md#windows-executable) from the repository root.
+
+If MSVC reports `C1902` during CMake's compiler check, retry from a Visual Studio Developer PowerShell with `CMAKE_GENERATOR=Ninja` and `_CL_=/Z7`. A temporary CMake toolchain file can set `CMAKE_TRY_COMPILE_CONFIGURATION` to `Release` for the probe. Keep TurboJPEG's Windows x64 `WITH_CRT_DLL` set to `OFF` to match Cargo's static CRT setting.
 
 ## Windows x64 installer
 
-Build in a Visual Studio x64 Developer PowerShell using the commands above. Install Inno Setup 6 (6.3 or newer). From the repository root, check the executable's normal and delay-load PE imports, then package it.
+Build in a Visual Studio x64 Developer PowerShell using the commands above. Install Inno Setup 6 (6.3 or newer) and Python 3. From the repository root, install the license report tool, check the executable's normal and delay-load PE imports, then package it.
 
 ```powershell
+cargo install --version 0.9.3 --locked --features cli cargo-about
 ./scripts/check-windows-dependencies.ps1
 ./scripts/package-windows.ps1
 ```
 
-The packaging script uses `ISCC.exe` from the default Inno Setup 6 location. Pass `-InnoCompiler <path>` for a different installation. The files `ImageSort-<version>-windows-x64-setup.exe` and `imagesort.exe` go to `Source/target/windows-dist` by default. Inno Setup uses a fixed `AppId` for install, update and removal. Its payload is just `imagesort.exe`, installed under `%LOCALAPPDATA%\Programs\ImageSort`. ImageSort keeps settings and the SQLite import journal under `%LOCALAPPDATA%\ImageSort` and puts imported photos in the destination selected by the user.
+The packaging script uses `ISCC.exe` from the default Inno Setup 6 location. Pass `-InnoCompiler <path>` for a different installation. The distributable files `ImageSort-<version>-windows-x64-setup.exe` and `ImageSort-<version>-windows-x64-portable.zip` go to `Source/target/windows-dist` by default. Setup installs `imagesort.exe` and its `Licenses` directory under `%LOCALAPPDATA%\Programs\ImageSort`. The portable ZIP contains the same files. Inno Setup uses a fixed `AppId` for install, update and removal. ImageSort keeps settings and the SQLite import journal under `%LOCALAPPDATA%\ImageSort` and puts imported photos in the destination selected by the user.
 
 The x64 MSVC target selects `crt-static`. Native code built with `cc`, including bundled SQLite and BLAKE3, uses the static runtime, and the bundled libjpeg-turbo defaults to `WITH_CRT_DLL=OFF`. Keep that setting when using a CMake toolchain file. The PE import check rejects the dynamic VC/UCRT imports, including `VCRUNTIME140.dll`, and checks that the remaining imports are Windows system libraries or API sets. Setup does not install a Visual C++ Redistributable.
 
 ### Test the installer
 
-The [Windows workflow](../.github/workflows/windows.yml) builds on Windows x64 and tests on a separate fresh runner. It installs a `0.0.0` baseline made from the same commit with a distinguishable executable, checks the per-user registration and Start menu shortcut, then starts the installed app in `--check-installation` mode to exercise the loader and open the real journal. It restores a fixture with non-default settings and a completed import before installing the current package over the baseline. It checks the new executable, the updated version, and the contents of the fixture after update and uninstall. It also starts the standalone executable. Successful runs expose the unsigned installer and the standalone executable as separate Actions artifacts.
+The [Windows workflow](../.github/workflows/windows.yml) builds on Windows x64 and tests on a separate fresh runner. It installs a `0.0.0` baseline made from the same commit with a distinguishable executable, checks the per-user registration and Start menu shortcut, then starts the installed app in `--check-installation` mode to exercise the loader and open the real journal. It restores a fixture with non-default settings and a completed import before installing the current package over the baseline. It checks the updated version, compares the installed executable and notices with those in the portable ZIP, and starts the extracted executable. It verifies the fixture after update and uninstall. Successful runs expose the unsigned installer and portable ZIP as separate Actions artifacts.
 
 Hosted runners can already contain the Redistributable. Their runtime detection and the PE import check are recorded in the job log. To exercise the Windows loader on a system without that runtime and check the actual Start menu launch, unpack the **ImageSort-windows-x64-installer-validation** artifact on a fresh Windows x64 desktop or VM. Use a standard user with a clean profile and run the following in PowerShell from the extracted directory.
 
@@ -57,6 +59,13 @@ To sign with a certificate already available in the current user's certificate s
 
 For CI signing, create a protected `windows-signing` GitHub Actions environment limited to `develop`. Where an exportable signing identity is available, set `WINDOWS_SIGNING_PFX_BASE64` and `WINDOWS_SIGNING_PFX_PASSWORD` as environment secrets. Once the workflow is available on the default branch, dispatch it on `develop` with `sign` enabled. The signing job verifies and smoke-tests the signed candidates and uploads them as Actions artifacts. Release publication is a separate manual action performed only when explicitly requested.
 
+## Prepare a GitHub Release
+
+1. Verify that every package includes the [ImageSort license](../LICENSE) as `ImageSort-LICENSE.txt` in its platform-specific license directory. Review the generated dependency report and the bundled notices for the release targets. When a crate ships a generic license template, verify its original copyright notice upstream and update `Source/assets/upstream-notices.txt`. Keep the corresponding app and Rawler source, `Cargo.lock`, and rebuild instructions available alongside the binaries under **Source code**. Verify that the tagged source builds using the README instructions.
+2. Bring the reviewed commit and workflows to the default branch. The release tag must match the Cargo version, for example `v0.1.0` for `0.1.0`. Build and test the Windows candidates from that exact commit. If using the signed Actions artifacts, match the run's commit to the tag before attaching the setup executable and portable ZIP.
+3. Use the release notes to describe the review, import, and recovery features, tested OS versions, and known limitations. State which Windows packages are signed. List the macOS installer after its notarized package is available. If including the Linux packages, use the tested candidates from the tagged commit. Include a link to the source archive for rebuilding with a modified Rawler.
+4. Open each public download from a clean test profile. Check launch, JPEG and RAW review, import, and recovery after reconnecting a card. See the [card session smoke test](#card-session-smoke-test).
+
 ## Architecture diagram
 
 Edit [architecture.puml](architecture.puml) and regenerate its SVG with PlantUML and Graphviz installed. The [architecture guide](architecture.adoc) embeds the SVG.
@@ -69,7 +78,7 @@ plantuml -charset UTF-8 -tsvg docs/architecture.puml
 
 From the repository root on a Mac, use the build and test commands above. Run `bash scripts/test-macos-media.sh` to exercise a saved import across separate processes. The script writes camera fixtures to disposable APFS and exFAT images, mounts each read-only for the first scan, detaches it, then reattaches it to verify the copy and undo on the local destination.
 
-The [macOS workflow](../.github/workflows/macos.yml) runs these checks for pull requests and pushes to `develop`. It also builds `ImageSort-<version>-macOS-arm64.pkg` from the ad-hoc-signed `ImageSort.app` using `pkgbuild` and `productbuild`. The package installs the app to `/Applications` using the existing bundle identifier. It takes its version from `Source/Cargo.toml` and uses the numeric version in the macOS bundle and installer metadata.
+The [macOS workflow](../.github/workflows/macos.yml) runs these checks for pull requests and pushes to `develop`. It also builds `ImageSort-<version>-macOS-arm64.pkg` from the ad-hoc-signed `ImageSort.app` using `pkgbuild` and `productbuild`. The package installs the app to `/Applications` using the existing bundle identifier. Its license notices are in `Contents/Resources/Licenses` inside the app bundle. It takes its version from `Source/Cargo.toml` and uses the numeric version in the macOS bundle and installer metadata.
 
 The installer test runs `installer` twice on an Apple Silicon runner and launches the binary from `/Applications/ImageSort.app` after each installation. The `--check-installation` launch opens ImageSort's journal and reads its settings and import jobs without requiring a Metal device. The test records a completed import and non-default settings before reinstalling, then compares both records with the saved state. When Metal is available, the test also checks for a visible application window. The development bundle and the test installer are available in the successful Actions run as **ImageSort-macOS-arm64** and **ImageSort-macOS-arm64-test-installer**, respectively.
 
@@ -89,11 +98,11 @@ Create a GitHub Actions environment named `macos-release` under **Settings → E
 | `APPLE_NOTARY_PASSWORD` | App-specific password for that Apple Account |
 | `APPLE_TEAM_ID` | Apple Developer team ID |
 
-1. Update the version in `Source/Cargo.toml` and `Source/Cargo.lock`. Tag a reviewed commit containing both macOS workflows. The tag must match the Cargo version, for example `v0.1.0` for version `0.1.0`.
+1. Complete [release preparation](#prepare-a-github-release) and tag a reviewed commit containing both macOS workflows.
 2. Publish the GitHub Release for that tag. The [macOS release workflow](../.github/workflows/macos-release.yml) reruns the build and installer tests for the tagged commit before accessing the release environment. The build and test job runs with read-only permissions and receives no Apple secrets.
 3. The release job imports the signing identities into a temporary keychain, signs the app with Hardened Runtime and signs the installer. It submits the `.pkg` to Apple with `notarytool`, staples and validates the accepted ticket, checks the package signature and Gatekeeper assessment, then installs the signed package and checks the installed app's signature and Gatekeeper assessment. After these checks, it attaches the `.pkg` directly to the release under **Assets**.
 
-If the Apple secrets are missing, download the test installer from the release run's Actions artifacts. To add the release download later, configure the secrets and rerun the release workflow. The test installer is for CI and does not appear under release assets. See the setup details in [Apple's notarization guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and [GitHub's signing guide](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
+If the Apple secrets are all unset, the workflow leaves the test installer in the run's Actions artifacts and skips the release upload. A partially configured environment fails and reports the missing secret names. To add the release download later, configure the secrets and rerun the release workflow. See the setup details in [Apple's notarization guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and [GitHub's signing guide](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
 
 ## Linux x86_64 packages
 
@@ -111,6 +120,8 @@ docker run --rm --platform linux/amd64 \
 The Debian build uses Rust 1.100 and Bookworm's glibc 2.36. The packaging script runs `dpkg-shlibdeps` against the release ELF and rejects glibc symbol requirements above 2.36. The Arch script updates a disposable build image, archives the checkout sources and runs [makepkg](https://man.archlinux.org/man/makepkg.8) as an unprivileged user. The [PKGBUILD](../packaging/arch/PKGBUILD) uses the Arch Rust package and lists its build tools in `makedepends`. It reads `pkgver` from Cargo and uses its declared `pkgrel`. Both build scripts use `Cargo.lock`.
 
 Both packages install the same `imagesort.desktop`, window ID and 256px icon extracted from `Source/assets/imagesort.ico`. The recipes explicitly declare the libraries loaded by name for X11, Wayland and wgpu, including `libxkbcommon-x11-0` on Debian or Ubuntu, `libxkbcommon-x11` on Arch, and the Vulkan and EGL loaders. The user's graphics driver supplies the Vulkan or OpenGL implementation. `xdg-utils` supplies `xdg-open` for **Show file location**.
+
+The builds use the shared license generator. Debian installs the package license and dependency report in `/usr/share/doc/imagesort`. Arch installs them in `/usr/share/licenses/imagesort`.
 
 | Desktop | File chooser for **Save as…** |
 | --- | --- |

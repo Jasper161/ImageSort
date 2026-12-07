@@ -1,3 +1,4 @@
+// Modified from Rawler 0.8.0 for ImageSort on 2026-11-25.
 //! Deflate (zlib) decompressor for floating-point DNG image data.
 //!
 //! DNG tiles and strips that carry IEEE floating-point pixel data are stored

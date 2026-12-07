@@ -10,7 +10,7 @@ license=('LicenseRef-ImageSort')
 depends=('glibc' 'libgcc' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb'
          'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader'
          'hicolor-icon-theme' 'xdg-utils' 'xdg-desktop-portal')
-makedepends=('rust' 'cmake' 'nasm' 'desktop-file-utils')
+makedepends=('rust' 'cmake' 'nasm' 'desktop-file-utils' 'python' 'cargo-about')
 optdepends=('xdg-desktop-portal-gnome: File chooser for GNOME'
             'xdg-desktop-portal-kde: File chooser for Plasma'
             'xdg-desktop-portal-gtk: File chooser for Xfce and GTK fallback for other desktops'

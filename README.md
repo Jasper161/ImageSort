@@ -4,17 +4,19 @@ ImageSort is a desktop app for Windows and Linux, with an experimental Apple Sil
 
 ## Install on Windows x64
 
-1. Download `ImageSort-<version>-windows-x64-setup.exe` from the Assets section of a [published GitHub Release](https://github.com/Jasper161/ImageSort/releases).
+Use Windows 10 or later on x64 with a Direct3D 12-capable GPU and driver. The installer is tested on Windows Server 2025 x64 in CI.
+
+1. If a Windows package is listed under **Assets** on the [Releases page](https://github.com/Jasper161/ImageSort/releases), download `ImageSort-<version>-windows-x64-setup.exe`.
 2. Double-click the setup file and follow the prompts. Setup installs ImageSort for your Windows account and requires no administrator privileges.
 3. Open **ImageSort** from the **Start** menu. To uninstall, use **Settings → Apps → Installed apps**.
 
-For a directly runnable copy, download the separate `imagesort.exe` and open it. Both versions use your account's ImageSort settings and import history. Unsigned development builds are available from successful runs of the [Windows build](.github/workflows/windows.yml) under **Artifacts**.
+For a portable copy, extract `ImageSort-<version>-windows-x64-portable.zip` and open `imagesort.exe`. Both versions use your account's ImageSort settings and import history. Windows SmartScreen may show a warning for a new download. Until release packages are available, successful runs of the [Windows build](.github/workflows/windows.yml) provide unsigned development packages under **Artifacts**.
 
-## Install on macOS (Apple Silicon)
+## Install on macOS (experimental)
 
-1. Download `ImageSort-<version>-macOS-arm64.pkg` from the Assets section of a [GitHub Release](https://github.com/Jasper161/ImageSort/releases).
-2. Open the downloaded `.pkg` and confirm the installation when prompted.
-3. Open **ImageSort** from **Applications** in Finder.
+The Apple Silicon build uses Metal. CI tests the installer on macOS 15. Support for older macOS versions has yet to be verified.
+
+If the [Releases page](https://github.com/Jasper161/ImageSort/releases) lists `ImageSort-<version>-macOS-arm64.pkg` under **Assets**, download and open it, then launch **ImageSort** from **Applications**. If the package is unavailable, see the [macOS build instructions](docs/development.md#macos-apple-silicon).
 
 ## Install on Linux
 
@@ -35,37 +37,31 @@ On Arch, use the [file chooser portal for your desktop](docs/development.md#linu
 
 Install stable Rust with Cargo, a native C compiler, and CMake. Put NASM on `PATH` for x86 and x64 builds of the bundled libjpeg-turbo decoder.
 
-- On **Windows**, use the Rust MSVC toolchain and install the Visual Studio C++ build tools and a Windows SDK. The viewer uses Direct3D 12.
-- On **Linux**, use a native C compiler and the development libraries listed below.
-- On **macOS** the experimental port targets Apple Silicon and uses Metal. Native builds need the Xcode Command Line Tools, stable Rust and CMake. See the [macOS build and test instructions](docs/development.md#macos-apple-silicon).
-
-On Debian 12 x64, the native build packages are `build-essential`, `pkg-config`, `cmake`, `nasm`, `libwayland-dev`, and `libxkbcommon-dev`. Install `libxkbcommon-x11-0` for X11 sessions.
+- On **Windows**, use the Rust MSVC toolchain and install the Visual Studio C++ build tools and a Windows SDK.
+- On **Linux**, the native build packages on Debian 12 x64 are `build-essential`, `pkg-config`, `cmake`, `nasm`, `libwayland-dev`, and `libxkbcommon-dev`. Install `libxkbcommon-x11-0` for X11 sessions.
+- On **macOS**, install the Xcode Command Line Tools. See the [macOS build and test instructions](docs/development.md#macos-apple-silicon).
 
 Run ImageSort from the repository root.
 
 ```sh
-cargo run --locked --manifest-path Source/Cargo.toml
+cargo run --release --locked --manifest-path Source/Cargo.toml
 ```
 
 ## Review and import
 
 1. Select **Source** and **Destination** in the folder picker, or drag a folder onto the corresponding side of the window.
 2. Press **Enter** to keep the current photo or **Space** to skip it. By default, **Left** and **Right** also mark undecided photos as skipped when you move past them. Hold **Shift** to browse without changing decisions.
-3. Open **Transfers** to check progress, retry a transfer, or undo a completed import. Open **Imported photos** to browse completed imports.
+3. Open **Transfers** to check progress, retry a transfer, or undo a completed import. Open **Imported photos** to browse completed imports. See the [user guide](docs/user-guide.md) for all review controls.
 
-## Repository layout
+## Documentation
 
-| Path | Contents |
-| --- | --- |
-| [`Source/`](Source/) | Rust application, tests, Cargo manifest and lockfile, and app assets |
-| [`docs/user-guide.md`](docs/user-guide.md) | Review controls, card sessions, and transfer recovery |
-| [`docs/development.md`](docs/development.md) | Formatting, automated tests, manual smoke tests, and performance benchmarks |
-| [`docs/architecture.adoc`](docs/architecture.adoc) | Application components, platform integration, preview rendering, and import recovery |
-| [`docs/architecture.puml`](docs/architecture.puml) | Editable PlantUML source for the component diagram |
+- [User guide](docs/user-guide.md) for review controls, card sessions and transfer recovery.
+- [Project map](docs/project-map.md) for source files, tests and platform code.
+- [Development guide](docs/development.md) for checks, packaging and performance fixtures.
+- [Architecture](docs/architecture.adoc) for data flow, platform behavior and recovery guarantees.
 
-Run the repository checks from the same directory.
+## License
 
-```sh
-cargo fmt --manifest-path Source/Cargo.toml --check
-cargo test --locked --manifest-path Source/Cargo.toml
-```
+ImageSort's own code is available under either **PolyForm Noncommercial 1.0.0** for noncommercial use or **PolyForm Small Business 1.0.0** for eligible businesses. The small-business license counts employees and independent contractors across related companies. It requires fewer than 100 people and total revenue in the previous tax year below the inflation-adjusted equivalent of US$1 million in 2019.
+
+Both license texts and the additional permission for binaries containing Rawler are in [LICENSE](LICENSE). See the [third-party notices](Source/assets/third-party.txt) for Rawler and other bundled components.

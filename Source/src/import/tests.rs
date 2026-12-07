@@ -6,6 +6,11 @@ use std::process::{self, Command};
 use crate::catalog::{Kind, SourceFile};
 use crate::source::{Root, file_identity};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::coordinator::validate_pair;
+#[cfg(target_os = "linux")]
+use super::coordinator::verify_intent;
+use super::coordinator::{Coordinator, SOURCE_RETRY_INTERVAL};
 use super::journal::Journal;
 use super::model::{Folder, Job, State};
 use super::transfer::{Failure, Hooks, Point, run};
@@ -64,7 +69,7 @@ impl Fixture {
         let (outgoing, events) = crossbeam_channel::bounded(4);
         let db = self.db.clone();
         let worker = std::thread::spawn(move || {
-            super::Coordinator::start(
+            Coordinator::start(
                 db,
                 incoming,
                 outgoing,
@@ -149,16 +154,16 @@ fn legacy_btrfs_destination_is_rejected_after_reload() {
 
     let journal = fixture.open();
     let saved = journal.last_destination().unwrap().unwrap();
-    let error = super::validate_pair(&source, &saved).unwrap_err();
+    let error = validate_pair(&source, &saved).unwrap_err();
     assert!(error.to_string().contains("different volume"));
 
     let mut job = journal.list().unwrap().remove(0);
     let root = source.check().unwrap();
-    let error = super::verify_intent(&root, &source, &job).unwrap_err();
+    let error = verify_intent(&root, &source, &job).unwrap_err();
     assert!(error.to_string().contains("different volume"));
 
     job.destination = Folder::read(&fixture.target).unwrap();
-    super::verify_intent(&root, &source, &job).unwrap();
+    verify_intent(&root, &source, &job).unwrap();
 }
 
 #[cfg(target_os = "macos")]
@@ -187,9 +192,9 @@ fn macos_card_image() {
             fs::create_dir(&destination).unwrap();
             let source = Folder::read(&card).unwrap();
             assert!(!super::destination::is_fixed(&source).unwrap());
-            assert!(super::validate_pair(&source, &Folder::read(&mount).unwrap()).is_err());
+            assert!(validate_pair(&source, &Folder::read(&mount).unwrap()).is_err());
             let sibling = mount.join("other");
-            assert!(super::validate_pair(&source, &Folder::read(&sibling).unwrap()).is_err());
+            assert!(validate_pair(&source, &Folder::read(&sibling).unwrap()).is_err());
             let root = source.check().unwrap();
             let file = root.open_file(relative).unwrap();
             let metadata = file.metadata().unwrap();
@@ -201,7 +206,7 @@ fn macos_card_image() {
                 identity: file_identity(&file).unwrap(),
             };
             let target = Folder::read(&destination).unwrap();
-            super::validate_pair(&source, &target).unwrap();
+            validate_pair(&source, &target).unwrap();
             journal
                 .accept(&Job::new(source, target, vec![member]).unwrap())
                 .unwrap();
@@ -1219,7 +1224,7 @@ fn release_waits_for_source_handles_and_is_revoked_by_an_offline_keep() {
 
         let absent = fixture.source.with_file_name("absent");
         fs::rename(&fixture.source, &absent).unwrap();
-        assert!(events.recv_timeout(super::SOURCE_RETRY_INTERVAL + Duration::from_millis(200)).is_err());
+        assert!(events.recv_timeout(SOURCE_RETRY_INTERVAL + Duration::from_millis(200)).is_err());
         commands.send(Command::Accept { token: 9, files: vec![file] }).unwrap();
         assert!(matches!(next_event(events), Event::Accepted(9, Ok(job)) if job.state == State::Deferred));
         assert!(matches!(next_event(events), Event::ReleaseReady(false)));
@@ -1851,7 +1856,7 @@ fn coordinator_remembers_the_last_valid_destination_for_the_picker() {
 
 #[test]
 fn coordinator_reopens_a_late_source_until_another_source_is_chosen() {
-    use super::{Command, Event, FolderKind, SOURCE_RETRY_INTERVAL};
+    use super::{Command, Event, FolderKind};
     use crossbeam_channel::RecvTimeoutError;
     use std::time::Duration;
 

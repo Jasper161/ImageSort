@@ -1,3 +1,4 @@
+// Modified from Rawler 0.8.0 for ImageSort on 2026-11-25.
 use byteorder::BigEndian;
 use byteorder::LittleEndian;
 use byteorder::ReadBytesExt;

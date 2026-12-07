@@ -46,14 +46,22 @@ jobs:
           APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          missing=()
           for name in MACOS_CERTIFICATES_P12_BASE64 MACOS_CERTIFICATES_PASSWORD \
                       MACOS_APPLICATION_IDENTITY MACOS_INSTALLER_IDENTITY \
                       APPLE_NOTARY_ID APPLE_NOTARY_PASSWORD APPLE_TEAM_ID; do
             if [[ -z "${!name}" ]]; then
-              echo "::notice::Missing $name in the macos-release environment. The test installer is available in Actions."
-              exit 0
+              missing+=("$name")
             fi
           done
+          if (( ${#missing[@]} == 7 )); then
+            echo '::notice::macOS release signing is disabled. The test installer is available in Actions.'
+            exit 0
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Incomplete macos-release signing configuration. Missing: ${missing[*]}"
+            exit 1
+          fi
           [[ "$MACOS_APPLICATION_IDENTITY" == 'Developer ID Application: '* ]]
           [[ "$MACOS_INSTALLER_IDENTITY" == 'Developer ID Installer: '* ]]
 

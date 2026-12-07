@@ -16,6 +16,7 @@ cat /etc/os-release
 
 case "$format" in
     deb)
+        licenses=/usr/share/doc/imagesort
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
         install_package() { apt-get install -y --no-install-recommends "$1"; }
@@ -24,6 +25,7 @@ case "$format" in
         remove_package() { apt-get purge -y imagesort; }
         ;;
     arch)
+        licenses=/usr/share/licenses/imagesort
         # pacman -U can resolve repository dependencies after a full sync.
         pacman -Syu --noconfirm
         install_package() { pacman -U --noconfirm "$1"; }
@@ -39,6 +41,8 @@ test "$(installed_version)" = "$(package_version "$current")"
 test -x /usr/bin/imagesort
 test -s "$desktop"
 test -s "$icon"
+test -s "$licenses/ImageSort-LICENSE.txt"
+test -s "$licenses/Dependencies.html"
 command -v xdg-open
 for tool in cc rustc cargo cmake nasm make; do
     if command -v "$tool"; then
@@ -69,6 +73,7 @@ case "$format" in
 esac
 test -f /usr/share/xdg-desktop-portal/portals/gtk.portal
 desktop-file-validate "$desktop"
+cmp "$licenses/ImageSort-LICENSE.txt" "$(dirname "$0")/../LICENSE"
 
 useradd --create-home "$user"
 home=$(getent passwd "$user" | cut -d: -f6)
@@ -158,5 +163,6 @@ snapshot | cmp "$home/before" -
 
 remove_package
 for path in /usr/bin/imagesort "$desktop" "$icon"; do test ! -e "$path"; done
+test ! -e "$licenses/ImageSort-LICENSE.txt"
 snapshot | cmp "$home/before" -
 echo "Install, launch, upgrade and removal verified for $current"

@@ -114,9 +114,27 @@ if ($oldVersion -ne '0.0.0' -or $newVersion -ne (Get-Item -LiteralPath $candidat
     $oldVersion -eq $newVersion -or $oldHash -eq $newHash -or $newHash -ne (Get-FileHash -LiteralPath $portable).Hash) {
     throw 'Update did not replace the executable and register the new version'
 }
+$portableZip = Join-Path (Split-Path -Parent $portable) "ImageSort-$newVersion-windows-x64-portable.zip"
+$portableFolder = Join-Path $work.FullName 'portable'
+Expand-Archive -LiteralPath $portableZip -DestinationPath $portableFolder
+if ((Get-FileHash -LiteralPath (Join-Path $portableFolder 'imagesort.exe')).Hash -ne $newHash) {
+    throw 'The portable ZIP contains a different executable from the installer'
+}
+$portableLicenses = Join-Path $portableFolder 'Licenses'
+foreach ($notice in 'ImageSort-LICENSE.txt', 'Dependencies.html', 'Third-party.txt', 'Upstream-notices.txt', 'Rawler-LICENSE.txt', 'Inter-OFL.txt') {
+    if (!(Test-Path -LiteralPath (Join-Path $portableLicenses $notice) -PathType Leaf)) {
+        throw "The portable ZIP is missing $notice"
+    }
+}
+foreach ($notice in Get-ChildItem -LiteralPath $portableLicenses -File) {
+    $installed = Join-Path $app "Licenses/$($notice.Name)"
+    if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $notice.FullName).Hash) {
+        throw "The installed license notice differs from the portable ZIP: $($notice.Name)"
+    }
+}
 Assert-Preserved $journalHash $photoHash
 Test-Launch
-Invoke-Checked $portable '--check-installation'
+Invoke-Checked (Join-Path $portableFolder 'imagesort.exe') '--check-installation'
 
 # Take a fresh snapshot after application launches and before uninstalling.
 $journalHash = (Get-FileHash -LiteralPath $journal).Hash

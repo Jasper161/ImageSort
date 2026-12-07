@@ -19,6 +19,7 @@ OutputBaseFilename=ImageSort-{#AppVersion}-windows-x64-setup
 
 [Files]
 Source: "{#AppExecutable}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LicenseDirectory}\*"; DestDir: "{app}\Licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\ImageSort"; Filename: "{app}\imagesort.exe"; WorkingDir: "{app}"

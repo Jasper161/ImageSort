@@ -23,6 +23,7 @@ install_and_check() {
     codesign --verify --strict "$app"
     cmp "$source_app/Contents/Info.plist" "$app/Contents/Info.plist"
     cmp "$source_app/Contents/MacOS/imagesort" "$executable"
+    diff -qr "$source_app/Contents/Resources/Licenses" "$app/Contents/Resources/Licenses"
     "$executable" --check-installation
 }
 

@@ -1,3 +1,4 @@
+// Modified from Rawler 0.8.0 for ImageSort on 2026-11-25.
 //! Lossy JPEG decompressor for 8-bit RGB image strips and tiles.
 
 use crate::decompressors::{DECODE_MEMORY, DecodeBudget, Decompressor, LineIteratorMut};

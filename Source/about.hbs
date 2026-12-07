@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>ImageSort dependency licenses</title>
+<h1>ImageSort dependency licenses</h1>
+<p>See the other files in this directory for additional notices and source instructions.</p>
+{{#each licenses}}
+<section>
+  <h2>{{name}} ({{id}})</h2>
+  <ul>
+    {{#each used_by}}
+    <li>{{crate.name}} {{crate.version}}</li>
+    {{/each}}
+  </ul>
+  <pre style="white-space: pre-wrap">{{text}}</pre>
+</section>
+{{/each}}
+</html>

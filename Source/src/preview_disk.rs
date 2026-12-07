@@ -9,11 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crossbeam_channel::{Receiver, Sender, bounded, select_biased, unbounded};
 use serde::{Deserialize, Serialize};
 
-use crate::browse::Key;
 use crate::catalog::SourceFile;
 use crate::preferences::PreviewCacheLimit;
 use crate::preview::{
-    EXIF_FIELDS, MAX_FIT_BYTES, PixelRegion, Preview, Representation, opaque_jpeg_image,
+    EXIF_FIELDS, Key, MAX_FIT_BYTES, PixelRegion, Preview, Representation, opaque_jpeg_image,
 };
 
 const ENTRY_LIMIT: usize = 2048;

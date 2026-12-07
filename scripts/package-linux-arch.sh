@@ -14,7 +14,7 @@ printf 'imagesort-builder ALL=(root) NOPASSWD: /usr/bin/pacman\n' > /etc/sudoers
 
 install -m644 packaging/arch/PKGBUILD "$work/PKGBUILD"
 tar --exclude=Source/target -czf "$work/imagesort-source.tar.gz" \
-    Source scripts/install-linux-payload.sh
+    LICENSE Source scripts/install-linux-payload.sh scripts/package-licenses.py
 chown -R imagesort-builder:imagesort-builder "$work"
 cd "$work"
 

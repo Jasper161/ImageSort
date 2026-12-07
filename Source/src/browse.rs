@@ -16,6 +16,7 @@ use crate::cache::Cache;
 use crate::catalog::{Kind, SourceFile};
 use crate::file_depth;
 use crate::memory::{self, available_memory};
+pub use crate::preview::Key;
 use crate::preview::{self, FitHistogram, Preview, Representation};
 use crate::preview_disk::{self, DiskCache};
 use crate::source::{FileIdentity, Root, file_identity, validate};
@@ -38,12 +39,6 @@ fn fit_cache_budget(available: Option<u64>) -> usize {
         Some(_) => 64,
     };
     mib << 20
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct Key {
-    pub file: SourceFile,
-    pub representation: Representation,
 }
 
 pub type Pixels = Result<Arc<Preview>, String>;

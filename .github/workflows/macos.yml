@@ -48,6 +48,8 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "$bundle_version" "$app/Contents/Info.plist"
           plutil -replace CFBundleVersion -string "$bundle_version" "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
+          cargo +stable install --version 0.9.3 --locked --features cli cargo-about
+          python3 scripts/package-licenses.py aarch64-apple-darwin "$app/Contents/Resources/Licenses"
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           ditto -c -k --keepParent "$app" ImageSort-arm64.zip

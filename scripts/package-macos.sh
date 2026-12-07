@@ -5,6 +5,9 @@ app=$1
 pkg=$2
 shift 2
 test "$(lipo -archs "$app/Contents/MacOS/imagesort")" = arm64
+for notice in ImageSort-LICENSE.txt Dependencies.html Third-party.txt Upstream-notices.txt Rawler-LICENSE.txt Inter-OFL.txt; do
+    test -s "$app/Contents/Resources/Licenses/$notice"
+done
 
 info="$app/Contents/Info.plist"
 bundle_id=$(plutil -extract CFBundleIdentifier raw "$info")

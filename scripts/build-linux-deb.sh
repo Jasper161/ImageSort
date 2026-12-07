@@ -6,7 +6,8 @@ output=$(realpath -m "${1:?output directory required}")
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-    build-essential pkg-config cmake nasm libwayland-dev libxkbcommon-dev dpkg-dev desktop-file-utils
+    build-essential pkg-config cmake nasm libwayland-dev libxkbcommon-dev dpkg-dev desktop-file-utils python3
+cargo install --version 0.9.3 --locked --features cli cargo-about
 cargo build --release --locked --manifest-path Source/Cargo.toml
 bash scripts/package-linux-deb.sh "$output"
 
