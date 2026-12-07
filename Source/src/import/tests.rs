@@ -258,7 +258,22 @@ fn seed_macos_installer_state() {
 #[test]
 #[ignore = "the Windows installer test supplies a disposable fixture directory"]
 fn seed_windows_installer_state() {
-    let root = PathBuf::from(std::env::var_os("IMAGESORT_INSTALLER_FIXTURE").unwrap());
+    seed_installer_state(PathBuf::from(
+        std::env::var_os("IMAGESORT_INSTALLER_FIXTURE").unwrap(),
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "scripts/build-linux-deb.sh supplies a disposable fixture directory"]
+fn seed_linux_installer_state() {
+    seed_installer_state(PathBuf::from(
+        std::env::var_os("IMAGESORT_LINUX_INSTALLER_FIXTURE").unwrap(),
+    ));
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn seed_installer_state(root: PathBuf) {
     assert!(root.is_absolute());
     fs::create_dir(&root).unwrap();
     let photos = root.join("photos");

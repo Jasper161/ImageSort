@@ -46,13 +46,16 @@ fn main() -> eframe::Result {
         height: icon.height(),
         rgba: icon.into_raw(),
     });
+    let viewport = egui::ViewportBuilder::default()
+        .with_decorations(false)
+        .with_inner_size([1080.0, 760.0])
+        .with_min_inner_size(MIN_WINDOW_SIZE)
+        .with_icon(icon.clone());
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id(env!("CARGO_PKG_NAME"));
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_decorations(false)
-            .with_inner_size([1080.0, 760.0])
-            .with_min_inner_size(MIN_WINDOW_SIZE)
-            .with_icon(icon.clone()),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

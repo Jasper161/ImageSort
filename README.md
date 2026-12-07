@@ -16,13 +16,27 @@ For a directly runnable copy, download the separate `imagesort.exe` and open it.
 2. Open the downloaded `.pkg` and confirm the installation when prompted.
 3. Open **ImageSort** from **Applications** in Finder.
 
+## Install on Linux
+
+Use an x86_64 desktop with X11 or Wayland and a Vulkan or OpenGL driver. Source traversal needs Linux 5.6 or newer and a mounted `/proc`.
+
+Download the package under **Assets** on the [Releases page](https://github.com/Jasper161/ImageSort/releases) when available. For development builds, download and extract the test artifact for your distribution from a successful [Linux Actions run](https://github.com/Jasper161/ImageSort/actions/workflows/linux.yml). Run the installation command in the download folder with the version and revision from the package filename.
+
+| Distribution | Install or update | Uninstall |
+| --- | --- | --- |
+| Debian 12 and Ubuntu 24.04 | `sudo apt install ./imagesort_<version>_amd64.deb` | `sudo apt remove imagesort` |
+| Arch Linux (fully updated) | `sudo pacman -U ./imagesort-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -R imagesort` |
+
+Open **ImageSort** from the applications menu. Settings and the import journal stay in your user state directory. Imported photos stay in your chosen destination.
+
+On Arch, use the [file chooser portal for your desktop](docs/development.md#linux-x86_64-packages) to enable **Save as…**. **Show file location** opens the containing folder in the default file manager.
+
 ## Build and run
 
 Install stable Rust with Cargo, a native C compiler, and CMake. Put NASM on `PATH` for x86 and x64 builds of the bundled libjpeg-turbo decoder.
 
 - On **Windows**, use the Rust MSVC toolchain and install the Visual Studio C++ build tools and a Windows SDK. The viewer uses Direct3D 12.
-- On **Linux**, ImageSort runs on X11 and Wayland with a Vulkan or OpenGL driver. Source traversal needs Linux 5.6 or newer and a mounted `/proc`. **Save as…** uses the session's XDG Desktop Portal file chooser, and **Show file location** uses `xdg-open` from `xdg-utils`.
-
+- On **Linux**, use a native C compiler and the development libraries listed below.
 - On **macOS** the experimental port targets Apple Silicon and uses Metal. Native builds need the Xcode Command Line Tools, stable Rust and CMake. See the [macOS build and test instructions](docs/development.md#macos-apple-silicon).
 
 On Debian 12 x64, the native build packages are `build-essential`, `pkg-config`, `cmake`, `nasm`, `libwayland-dev`, and `libxkbcommon-dev`. Install `libxkbcommon-x11-0` for X11 sessions.

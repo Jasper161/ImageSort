@@ -95,13 +95,60 @@ Create a GitHub Actions environment named `macos-release` under **Settings → E
 
 If the Apple secrets are missing, download the test installer from the release run's Actions artifacts. To add the release download later, configure the secrets and rerun the release workflow. The test installer is for CI and does not appear under release assets. See the setup details in [Apple's notarization guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and [GitHub's signing guide](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
 
-## Linux desktop smoke test
+## Linux x86_64 packages
 
-1. Run the release build once in an X11 session and once in a native Wayland session. Use two disposable folders and one valid JPEG.
+Run the package builds from the repository root with Docker in Linux mode. The [Linux workflow](../.github/workflows/linux.yml) runs the same scripts.
+
+```sh
+docker run --rm --platform linux/amd64 \
+  --mount "type=bind,source=$PWD,target=/project" -w /project \
+  rust:1.100-bookworm bash scripts/build-linux-deb.sh Source/target/linux-dist/deb
+docker run --rm --platform linux/amd64 \
+  --mount "type=bind,source=$PWD,target=/project" -w /project \
+  archlinux:base-devel bash scripts/package-linux-arch.sh Source/target/linux-dist/arch
+```
+
+The Debian build uses Rust 1.100 and Bookworm's glibc 2.36. The packaging script runs `dpkg-shlibdeps` against the release ELF and rejects glibc symbol requirements above 2.36. The Arch script updates a disposable build image, archives the checkout sources and runs [makepkg](https://man.archlinux.org/man/makepkg.8) as an unprivileged user. The [PKGBUILD](../packaging/arch/PKGBUILD) uses the Arch Rust package and lists its build tools in `makedepends`. It reads `pkgver` from Cargo and uses its declared `pkgrel`. Both build scripts use `Cargo.lock`.
+
+Both packages install the same `imagesort.desktop`, window ID and 256px icon extracted from `Source/assets/imagesort.ico`. The recipes explicitly declare the libraries loaded by name for X11, Wayland and wgpu, including `libxkbcommon-x11-0` on Debian or Ubuntu, `libxkbcommon-x11` on Arch, and the Vulkan and EGL loaders. The user's graphics driver supplies the Vulkan or OpenGL implementation. `xdg-utils` supplies `xdg-open` for **Show file location**.
+
+| Desktop | File chooser for **Save as…** |
+| --- | --- |
+| Debian or Ubuntu, GTK, GNOME or Plasma | The package depends on `xdg-desktop-portal` and accepts the GTK, GNOME or Plasma backend. Use the backend selected by your desktop session. |
+| Arch GNOME, Plasma or LXQt | Install `xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde` or `xdg-desktop-portal-lxqt`, respectively. |
+| Arch Xfce, Sway, Hyprland or other minimal sessions | Use `xdg-desktop-portal-gtk` for the file chooser, alongside any session-specific screencast backend. |
+
+For a minimal session, make sure the user D-Bus service has the current desktop and display environment. If the desktop's [portal configuration](https://wiki.archlinux.org/title/Xdg-desktop-portal#Configuration) lacks a file chooser, set `org.freedesktop.impl.portal.FileChooser=gtk` under `[preferred]` in the session's portals configuration and restart the session.
+
+| Format | Local candidate under `Source/target/linux-dist` | Actions artifact |
+| --- | --- | --- |
+| Debian and Ubuntu | `deb/current/imagesort_<version>_amd64.deb` | **ImageSort-linux-amd64-test-deb** |
+| Arch | `arch/current/imagesort-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst` | **ImageSort-linux-x86_64-test-arch** |
+
+The scripts create a lower-version `0.0.0` upgrade fixture under each format's `baseline/` directory, using the same build. The Debian job creates a journal fixture with non-default settings and a completed JPEG import. The workflow uploads the current packages under the test artifact names after the validation jobs pass. GitHub Release publication is a separate manual action.
+
+A future AUR `imagesort-bin` could download a fixed asset from a `v<version>` GitHub Release URL and verify it against the release asset's SHA-256 in `sha256sums`. It would extract the x86_64 payload, declare `provides=("imagesort=$pkgver")` and `conflicts=('imagesort')`, and install the same system paths.
+
+### Package test matrix
+
+| Check | Debian 12 x86_64 | Ubuntu 24.04 x86_64 | Arch Linux x86_64 |
+| --- | --- | --- | --- |
+| Build | Debian 12, Rust 1.100 | Same Debian artifact, with SHA-256 in the test log | Arch `base-devel`, `makepkg` |
+| CI lifecycle | Fresh `debian:12-slim`, apt install, upgrade, purge | Fresh `ubuntu:24.04`, apt install, upgrade, purge | Fresh `archlinux:base`, pacman install, upgrade, remove |
+| CI desktop launch | X11 via Xvfb and Wayland via Weston | X11 via Xvfb and Wayland via Weston | X11 via Xvfb and Wayland via Weston |
+| Interactive checks | X11 and Wayland desktop sessions | X11 and Wayland desktop sessions | X11 and Wayland desktop sessions |
+
+CI checks the desktop entry, icon and libraries, and launches the installed package through the desktop entry as an unprivileged user. It compares the settings and import rows in the SQLite journal and the imported JPEG checksum after upgrading and removing the package. The app normally keeps its state at `${XDG_STATE_HOME:-$HOME/.local/state}/ImageSort`. Package installation and removal manage system files.
+
+### Linux desktop smoke test
+
+1. Install the candidate with the package manager and open ImageSort from the applications menu. Run the checks once in X11 and once in native Wayland. Use a disposable destination and a source folder with a valid JPEG under `DCIM`.
 2. Drag the folders from the file manager onto the **Source** and **Destination** zones. Move a dragged folder out of the window and check that the overlay clears. Repeat folder selection through the picker.
 3. Right-click the JPEG and choose **Copy**. Paste it into an image editor, or read the PNG with `xclip -selection clipboard -target image/png -out` on X11 or `wl-paste --type image/png` on Wayland.
 4. Choose **Save as…** and use the portal dialog to select an unused name. Compare the saved bytes with the original. Verify that **Show file location** opens the containing folder.
-5. On a fixed Btrfs volume, use separate source and destination directories in one subvolume and verify the import. On removable Btrfs media, check that ImageSort requires a different destination volume, including when you select a different subvolume on the same media.
+5. Keep the JPEG and verify the completed import and copied bytes. Repeat the [card session test](#card-session-smoke-test) with a physical camera card to cover mount detection, unplugging and reconnecting. On removable Btrfs media, check that ImageSort requires a different destination volume, including when you select a different subvolume on the same media.
+
+The CI launch check uses virtual displays and software rendering. The interactive checks use the desktop session's file manager and portal backend. The physical card cases need a reader and disposable card.
 
 ## Viewer smoke test
 
