@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,14 +6,11 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use eframe::egui::{self, Rect, Sense};
 
 use crate::import::{
-    Command, Event, Folder, FolderKind, Importer, Job, Progress, Review, ReviewWrite, Settings,
-    State, UNDO_FOLDER,
+    Command, Event, Folder, FolderKind, Importer, Progress, Review, ReviewWrite, Settings, State,
 };
 use crate::language::Language;
 use crate::preview_disk::DiskCache;
 use crate::shortcuts::Action;
-#[cfg(test)]
-use crate::source::FileIdentity;
 use crate::source_io::SourceAccess;
 use crate::ui::{self as chrome, ButtonKind};
 use crate::workers::Workers;
@@ -26,105 +22,21 @@ mod photo_actions;
 mod session;
 mod settings;
 mod title_bar;
+mod transfers;
 mod welcome;
+
+#[cfg(test)]
+mod tests;
 
 use self::gallery::Gallery;
 use self::photo_actions::PhotoTask;
 use self::session::{ReviewAction, Session};
+use self::transfers::Transfers;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Review,
     Imported,
-}
-
-#[derive(Default)]
-struct TransferCounts {
-    imported: usize,
-    deferred: usize,
-    pending: usize,
-    copying: usize,
-    attention: usize,
-}
-
-impl TransferCounts {
-    fn count_mut(&mut self, state: State) -> &mut usize {
-        match state {
-            State::Imported => &mut self.imported,
-            State::Deferred => &mut self.deferred,
-            State::Pending | State::Undoing => &mut self.pending,
-            State::Copying => &mut self.copying,
-            State::SourceConflict
-            | State::NeedsAttention
-            | State::WaitingForSource
-            | State::UndoConflict => &mut self.attention,
-        }
-    }
-}
-
-#[derive(Default)]
-struct Transfers {
-    // Sorted as before by journal key, with direct indexing for the scroll area.
-    jobs: Vec<Job>,
-    counts: TransferCounts,
-    needs_originals: HashMap<u64, usize>,
-}
-
-impl Transfers {
-    fn initial(mut jobs: Vec<Job>) -> Self {
-        let mut counts = TransferCounts::default();
-        let mut needs_originals = HashMap::new();
-        for job in &jobs {
-            *counts.count_mut(job.state) += 1;
-            if job.needs_source() {
-                *needs_originals.entry(job.source.identity.0).or_default() += 1;
-            }
-        }
-        jobs.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        Self {
-            jobs,
-            counts,
-            needs_originals,
-        }
-    }
-
-    fn find(&self, id: &str) -> Result<usize, usize> {
-        self.jobs.binary_search_by(|job| job.id.as_str().cmp(id))
-    }
-
-    fn update(&mut self, job: Job) {
-        *self.counts.count_mut(job.state) += 1;
-        if job.needs_source() {
-            *self
-                .needs_originals
-                .entry(job.source.identity.0)
-                .or_default() += 1;
-        }
-        match self.find(&job.id) {
-            Ok(index) => {
-                let previous = std::mem::replace(&mut self.jobs[index], job);
-                self.subtract(&previous);
-            }
-            Err(index) => {
-                self.jobs.insert(index, job);
-            }
-        }
-    }
-
-    fn subtract(&mut self, job: &Job) {
-        *self.counts.count_mut(job.state) -= 1;
-        if job.needs_source()
-            && let Some(count) = self.needs_originals.get_mut(&job.source.identity.0)
-        {
-            *count -= 1;
-        }
-    }
-
-    fn remove(&mut self, id: &str) -> Option<Job> {
-        let job = self.jobs.remove(self.find(id).ok()?);
-        self.subtract(&job);
-        Some(job)
-    }
 }
 
 pub struct ImageSort {
@@ -170,7 +82,8 @@ struct PendingReviewWrite {
 }
 
 impl ImageSort {
-    pub fn new(ctx: &egui::Context, icon: &egui::IconData) -> Self {
+    pub fn new(creation: &eframe::CreationContext<'_>, icon: &egui::IconData) -> Self {
+        let ctx = &creation.egui_ctx;
         chrome::install(ctx);
         let logo = ctx.load_texture(
             "ImageSort logo",
@@ -196,7 +109,7 @@ impl ImageSort {
             undo_confirm: None,
             logo,
             picker: None,
-            folder_drop: folder_drop::FolderDrop::default(),
+            folder_drop: folder_drop::FolderDrop::new(creation),
             photo_task: None,
             validating: false,
             pending_folder: None,
@@ -718,8 +631,8 @@ impl ImageSort {
                 if job.state == State::Undoing
                     && self
                         .transfers
-                        .find(&job.id)
-                        .is_ok_and(|index| self.transfers.jobs[index].state == State::Imported)
+                        .get(&job.id)
+                        .is_some_and(|previous| previous.state == State::Imported)
                 {
                     self.gallery.invalidate_import(&job.id);
                 } else if job.state == State::UndoConflict {
@@ -878,12 +791,7 @@ impl ImageSort {
         let Some(source) = &self.source else { return };
         let online = session.connected();
         let available = session.local_preview_count(ui.ctx());
-        let needs_originals = self
-            .transfers
-            .needs_originals
-            .get(&source.identity.0)
-            .copied()
-            .unwrap_or(0);
+        let needs_originals = self.transfers.needs_originals(source.identity.0);
         let connection = if online {
             language.text("Card available", "Karte erreichbar")
         } else if self.source_paused {
@@ -1113,216 +1021,6 @@ impl ImageSort {
             });
         });
     }
-
-    fn show_queue(&mut self, ctx: &egui::Context, controls: bool) -> bool {
-        let colors = chrome::palette(ctx);
-        let language = self.settings.language;
-        let TransferCounts {
-            imported,
-            deferred,
-            pending,
-            copying,
-            attention,
-        } = self.transfers.counts;
-        let jobs = &self.transfers.jobs;
-        let mut action = None;
-        let min_height = if jobs.is_empty() { 0.0 } else { 40.0 };
-        // Keep part of the preview visible even when the transfer counters wrap.
-        let available_height = ctx.available_rect().height() - 200.0;
-        let max_height = (ctx.screen_rect().height() * 0.5)
-            .min(available_height)
-            .clamp(min_height, 560.0);
-        let panel_size = chrome::PanelSize::new("transfer-height", min_height..=max_height);
-        let panel = egui::TopBottomPanel::bottom("transfers")
-            .frame(chrome::panel(colors.inset, 12, 3))
-            .show(ctx, |ui| {
-                let rect = ui.max_rect().expand2(egui::vec2(12.0, 3.0));
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 11.0;
-                    if chrome::button(
-                        ui,
-                        controls,
-                        ButtonKind::Toggle(self.queue_open),
-                        language.text("Transfers", "Übertragungen"),
-                        0.0,
-                        if self.queue_open {
-                            language.text("Hide transfer details", "Übertragungsdetails ausblenden")
-                        } else {
-                            language.text("Show transfer details", "Übertragungsdetails anzeigen")
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.queue_open = !self.queue_open;
-                        ctx.request_repaint();
-                    }
-                    let skipped = self.session.as_ref().map_or(0, Session::skipped_count);
-                    for (count, label, color) in [
-                        (
-                            jobs.len(),
-                            language.text("accepted", "behalten"),
-                            colors.muted,
-                        ),
-                        (
-                            skipped,
-                            language.text("skipped", "übersprungen"),
-                            colors.muted,
-                        ),
-                        (
-                            imported,
-                            language.text("imported", "importiert"),
-                            colors.muted,
-                        ),
-                        (
-                            pending + copying,
-                            language.text("pending", "ausstehend"),
-                            colors.muted,
-                        ),
-                        (
-                            attention,
-                            language.text("need attention", "erfordern eine Aktion"),
-                            if attention == 0 {
-                                colors.muted
-                            } else {
-                                colors.warning
-                            },
-                        ),
-                    ] {
-                        ui.colored_label(
-                            color,
-                            egui::RichText::new(format!("{count} {label}")).size(12.0),
-                        );
-                    }
-                });
-                if deferred != 0 {
-                    ui.weak(format!("{deferred} · {}", State::Deferred.label(language)));
-                }
-                let content_height = self.queue_open.then(|| {
-                    let drawer = chrome::surface(ctx, colors.panel, 10, 7)
-                        .outer_margin(egui::Margin::symmetric(0, 3));
-                    let default_height = ((ctx.screen_rect().height() * 0.25).min(215.0)
-                        - drawer.total_margin().sum().y)
-                        .max(40.0);
-                    let custom_height = panel_size.custom(ctx);
-                    drawer
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            if let Some(height) = custom_height {
-                                ui.set_min_height(height);
-                            }
-                            if jobs.is_empty() {
-                                ui.weak(language.text(
-                                    "Accepted photos appear here.",
-                                    "Für den Import ausgewählte Fotos erscheinen hier.",
-                                ));
-                            } else {
-                                let drawer_height = custom_height.unwrap_or(default_height);
-                                let line_height =
-                                    ui.text_style_height(&egui::TextStyle::Body).max(18.0);
-                                let row_height = chrome::CONTROL_HEIGHT + 3.0 * line_height + 14.0;
-                                egui::ScrollArea::vertical()
-                                    .max_height(drawer_height)
-                                    .min_scrolled_height(drawer_height)
-                                    .show_rows(ui, row_height, jobs.len(), |ui, rows| {
-                                        for job in &jobs[rows] {
-                                            let (rect, _) = ui.allocate_exact_size(
-                                                egui::vec2(ui.available_width(), row_height),
-                                                Sense::hover(),
-                                            );
-                                            let mut row = ui.new_child(
-                                                egui::UiBuilder::new()
-                                                    .id_salt(&job.id)
-                                                    .max_rect(rect),
-                                            );
-                                            row.set_clip_rect(row.clip_rect().intersect(rect));
-                                            row.spacing_mut().item_spacing.y = 2.0;
-                                            if let Some(command) = show_job(
-                                                &mut row,
-                                                job,
-                                                self.progress.as_ref(),
-                                                controls && self.importer.is_some(),
-                                                line_height,
-                                            ) {
-                                                action = Some(command);
-                                            }
-                                        }
-                                    });
-                            }
-                            ui.min_rect().height()
-                        })
-                        .inner
-                });
-                panel_size.show_edge(ui, rect, chrome::ResizeEdge::Top, content_height, controls);
-                rect.height()
-            });
-        if (panel.inner - panel.response.rect.height()).abs() > 0.5 {
-            ctx.request_repaint();
-        }
-        match action {
-            Some(Command::Undo(id)) => self.undo_confirm = Some(id),
-            Some(command) => {
-                if self.send(command) {
-                    self.error = None;
-                }
-            }
-            None => {}
-        }
-        copying > 0
-    }
-
-    fn show_undo_confirmation(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.undo_confirm.as_ref() else {
-            return;
-        };
-        let Some(job) = self
-            .transfers
-            .find(id)
-            .ok()
-            .map(|index| &self.transfers.jobs[index])
-        else {
-            self.undo_confirm = None;
-            return;
-        };
-        let language = self.settings.language;
-        let dialog = egui::Modal::new(egui::Id::new("confirm-undo-import"))
-            .frame(chrome::dialog_frame(ctx, 20))
-            .show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.heading(language.text("Undo import?", "Übernahme rückgängig machen?"));
-                for member in &job.members {
-                    let name = member.source.name().to_string_lossy();
-                    ui.add(egui::Label::new(name.as_ref()).truncate()).on_hover_text(name);
-                }
-                ui.label(language.text(
-                    "Any transferred copies will be moved to the ImageSort-Undo folder in the destination. You can review the photo again.",
-                    "Bereits übertragene Kopien werden im Zielordner nach ImageSort-Undo verschoben. Du kannst das Foto danach erneut sichten.",
-                ));
-                if job.members.iter().any(|member| member.stage.is_some()) {
-                    let path = job.destination.path.join(UNDO_FOLDER);
-                    let path = path.to_string_lossy();
-                    ui.add(egui::Label::new(path.as_ref()).truncate()).on_hover_text(path);
-                }
-                ui.separator();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let confirm = undo_button(ui, true, 0.0, "");
-                    let cancel = chrome::button(
-                        ui, true, ButtonKind::Secondary,
-                        language.text("Cancel", "Abbrechen"), 0.0, "",
-                    ).clicked();
-                    if confirm || cancel {
-                        ui.close();
-                    }
-                    confirm
-                }).inner
-            });
-        if dialog.inner && self.send(Command::Undo(id.clone())) {
-            self.error = None;
-        }
-        if dialog.should_close() {
-            self.undo_confirm = None;
-            ctx.request_repaint();
-        }
-    }
 }
 
 impl eframe::App for ImageSort {
@@ -1361,22 +1059,21 @@ impl eframe::App for ImageSort {
             || self.photo_task.as_ref().is_some_and(|task| task.modal)
             || self.settings_dialog.is_some()
             || self.undo_confirm.is_some();
-        if !picking {
-            let (hovering, selection) = self.folder_drop.update(
-                ctx,
-                frame,
-                [self.session.is_some(), self.destination.is_some()],
-                self.importer.is_some(),
-            );
-            picking = hovering || selection.is_some();
-            if let Some((kind, path)) = selection {
-                let kind = if kind == FolderKind::Source && self.importer.is_some() {
-                    FolderKind::NewSource
-                } else {
-                    kind
-                };
-                self.choose_folder(kind, path, ctx);
-            }
+        let (hovering, selection) = self.folder_drop.update(
+            ctx,
+            frame,
+            [self.session.is_some(), self.destination.is_some()],
+            self.importer.is_some(),
+            !picking,
+        );
+        picking |= hovering || selection.is_some();
+        if let Some((kind, path)) = selection {
+            let kind = if kind == FolderKind::Source && self.importer.is_some() {
+                FolderKind::NewSource
+            } else {
+                kind
+            };
+            self.choose_folder(kind, path, ctx);
         }
         let workspace = self.startup == welcome::Startup::Workspace;
         let toggle_fullscreen = workspace && self.show_folders(ctx, picking, fullscreen);
@@ -1466,8 +1163,8 @@ impl eframe::App for ImageSort {
             self.gallery.show(
                 ctx,
                 controls,
-                &self.transfers.jobs,
-                self.transfers.counts.imported,
+                self.transfers.jobs(),
+                self.transfers.imported_count(),
                 self.destination.as_ref(),
                 self.ram_saving,
             )
@@ -1475,7 +1172,7 @@ impl eframe::App for ImageSort {
             session.review_progress_paused = self.pending_folder.is_some() || self.validating;
             let existing = session
                 .accepted_job()
-                .and_then(|id| self.transfers.find(id).ok())
+                .and_then(|id| self.transfers.get(id))
                 .or_else(|| {
                     self.source
                         .as_ref()
@@ -1483,13 +1180,9 @@ impl eframe::App for ImageSort {
                         .and_then(|(source, destination)| {
                             session.import_job_id(source, destination)
                         })
-                        .and_then(|id| self.transfers.find(id).ok())
+                        .and_then(|id| self.transfers.get(id))
                 });
-            let status = existing.map(|index| {
-                self.transfers.jobs[index]
-                    .state
-                    .label(self.settings.language)
-            });
+            let status = existing.map(|job| job.state.label(self.settings.language));
             let can_accept = self.destination.is_some() && self.importer.is_some();
             session.show(ctx, controls, can_accept, status)
         } else {
@@ -1601,23 +1294,6 @@ fn window_size_on_monitor(size: [u32; 2], monitor: Option<egui::Vec2>) -> egui::
     monitor.map_or(size, |monitor| size.min(monitor.max(minimum)))
 }
 
-#[test]
-fn saved_window_size_respects_the_current_monitor_and_app_minimum() {
-    let monitor = Some(egui::vec2(1280.0, 720.0));
-    assert_eq!(
-        window_size_on_monitor([1100, 620], monitor),
-        egui::vec2(1100.0, 620.0)
-    );
-    assert_eq!(
-        window_size_on_monitor([2000, 900], monitor),
-        egui::vec2(1280.0, 720.0)
-    );
-    assert_eq!(
-        window_size_on_monitor([0, 100], monitor),
-        egui::Vec2::from(crate::MIN_WINDOW_SIZE)
-    );
-}
-
 fn folder_control(
     ui: &mut egui::Ui,
     role: &str,
@@ -1655,412 +1331,4 @@ fn folder_control(
         )
         .clicked()
     })
-}
-
-fn show_job(
-    ui: &mut egui::Ui,
-    job: &Job,
-    progress: Option<&Progress>,
-    controls: bool,
-    line_height: f32,
-) -> Option<Command> {
-    let language = Language::current(ui.ctx());
-    let bytes = language.text("bytes", "Byte");
-    let mut action = None;
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.strong(job.state.label(language));
-        if matches!(
-            job.state,
-            State::SourceConflict | State::NeedsAttention | State::WaitingForSource
-        ) && chrome::button(
-            ui,
-            controls,
-            ButtonKind::Secondary,
-            language.text("Retry", "Erneut versuchen"),
-            0.0,
-            language.text("Retry this transfer", "Diese Übertragung erneut versuchen"),
-        )
-        .clicked()
-        {
-            action = Some(Command::Retry(job.id.clone()));
-        }
-        if undo_button(
-            ui,
-            controls && job.state != State::Undoing,
-            0.0,
-            language.text("Undo this import", "Diese Übernahme rückgängig machen"),
-        ) {
-            action = Some(Command::Undo(job.id.clone()));
-        }
-        let path = job.destination.path.to_string_lossy();
-        ui.add(egui::Label::new(path.as_ref()).truncate())
-            .on_hover_text(path);
-    });
-    let guidance = if job.disk_full {
-        Some(language.text("Transfers to this volume are paused. Free space, then retry this job.", "Übertragungen auf dieses Laufwerk sind angehalten. Gib Speicherplatz frei und versuche es erneut."))
-    } else if job.state == State::WaitingForSource {
-        Some(language.text(
-            "Reconnect or choose the original source folder, then retry.",
-            "Verbinde oder wähle den ursprünglichen Quellordner und versuche es erneut.",
-        ))
-    } else {
-        None
-    };
-    if let Some(message) = guidance.or(job.error.as_deref()) {
-        let hint = match (guidance, job.error.as_deref()) {
-            (Some(guidance), Some(error)) => format!("{guidance}\n{error}"),
-            _ => message.to_owned(),
-        };
-        ui.add(
-            egui::Label::new(egui::RichText::new(message).color(ui.visuals().error_fg_color))
-                .truncate(),
-        )
-        .on_hover_text(hint);
-    }
-    for (index, member) in job.members.iter().enumerate() {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), line_height),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let stage = member.stage.as_ref();
-                let path = stage.map_or_else(
-                    || member.source.name().to_string_lossy(),
-                    |stage| stage.output.to_string_lossy(),
-                );
-                if member.published {
-                    ui.label(language.text("Published", "Übertragen"));
-                } else if stage.is_some_and(|stage| stage.digest.is_some()) {
-                    ui.label(language.text("Staged", "Zwischengespeichert"));
-                } else if let Some(progress) = progress.filter(|progress| {
-                    job.state == State::Copying
-                        && progress.id == job.id
-                        && progress.attempt == job.attempt
-                        && progress.member == index
-                }) {
-                    let fraction = progress.bytes as f32 / member.source.len.max(1) as f32;
-                    ui.add(
-                        egui::ProgressBar::new(fraction)
-                            .desired_width(ui.available_width().min(240.0))
-                            .desired_height(line_height)
-                            .text(format!(
-                                "{} / {} {bytes}",
-                                progress.bytes, member.source.len
-                            )),
-                    );
-                } else {
-                    ui.label(format!("{} {bytes}", member.source.len));
-                }
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), line_height),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(egui::Label::new(path.as_ref()).truncate())
-                            .on_hover_text(path);
-                    },
-                );
-            },
-        );
-    }
-    action
-}
-
-fn undo_button(ui: &mut egui::Ui, enabled: bool, width: f32, hint: &str) -> bool {
-    let language = Language::current(ui.ctx());
-    chrome::button(
-        ui,
-        enabled,
-        ButtonKind::Secondary,
-        language.text("Undo import", "Import rückgängig"),
-        width,
-        hint,
-    )
-    .clicked()
-}
-
-#[test]
-fn settings_dialog_applies_all_drafts_on_confirmation_and_discards_cancelled_changes() {
-    use crate::catalog::PhotoMode;
-    use crate::theme::Theme;
-    use std::cell::{Cell, RefCell};
-
-    let ctx = egui::Context::default();
-    chrome::install(&ctx);
-    ctx.all_styles_mut(|style| {
-        style.interaction.tooltip_delay = 0.0;
-        style.interaction.show_tooltips_only_when_still = false;
-    });
-    let active = Cell::new(Settings::default());
-    let active_mode = Cell::new(Some(PhotoMode::Hybrid));
-    let dialog = RefCell::new(None);
-    let requested = Cell::new(None);
-    let time = Cell::new(0.0);
-    let frame = |events| {
-        time.set(time.get() + 0.125);
-        ctx.run(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(640.0, 520.0),
-                )),
-                time: Some(time.get()),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let enabled = dialog.borrow().is_none();
-                    if settings::button(ui, active.get().language, enabled, false, 110.0) {
-                        *dialog.borrow_mut() = Some(settings::Dialog::new(active.get()));
-                    }
-                });
-                let mut dialog = dialog.borrow_mut();
-                if let Some(draft) = dialog.as_mut() {
-                    let pending = requested.get().is_some();
-                    let response = settings::show(
-                        ctx,
-                        draft,
-                        active.get(),
-                        active_mode.get(),
-                        active.get().ram_saving.unwrap_or(false),
-                        !pending,
-                        pending,
-                        None,
-                    );
-                    if let Some(settings) = response.apply {
-                        requested.set(Some((settings, draft.photo_mode)));
-                    }
-                    if !pending && response.close {
-                        *dialog = None;
-                    }
-                }
-            },
-        )
-    };
-    let find_label = |output: &egui::FullOutput, label: &str| {
-        output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.job.text == label => {
-                Some(text.pos + text.galley.size() / 2.0)
-            }
-            _ => None,
-        })
-    };
-    let label_position = |output: &egui::FullOutput, label: &str| {
-        find_label(output, label).unwrap_or_else(|| panic!("missing {label}"))
-    };
-    let click = |pos| {
-        frame(vec![egui::Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            frame(vec![egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            }]);
-        }
-    };
-    let click_label = |label| {
-        frame(vec![]);
-        click(label_position(&frame(vec![]), label));
-    };
-    let settings_button = label_position(&frame(vec![]), "Einstellungen");
-    frame(vec![egui::Event::PointerMoved(settings_button)]);
-    assert!(find_label(&frame(vec![]), "Nur JPEG").is_none());
-    assert!(dialog.borrow().is_none());
-
-    click_label("Einstellungen");
-    let footer = frame(vec![]);
-    assert!(find_label(&footer, "Automatisch").is_none());
-    assert!(label_position(&footer, "Schließen").x < label_position(&footer, "Anwenden").x);
-    click_label("Anwenden");
-    assert_eq!(requested.get(), None);
-    click_label("Schließen");
-    assert!(dialog.borrow().is_none());
-
-    click_label("Einstellungen");
-    click_label("Tastenkürzel");
-    click_label("F");
-    let press = |key| egui::Event::Key {
-        key,
-        physical_key: Some(key),
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(vec![press(egui::Key::Escape)]);
-    assert!(dialog.borrow().is_some(), "recording consumes Escape");
-    assert!(find_label(&frame(vec![]), "Bereits belegt: Vollbild verlassen").is_some());
-    frame(vec![press(egui::Key::F2)]);
-    let draft = dialog.borrow().as_ref().unwrap().draft;
-    assert_eq!(draft.shortcuts.get(Action::Fullscreen).key, egui::Key::F2);
-    assert_eq!(active.get(), Settings::default());
-    click_label("Allgemein");
-    click_label("Tastenkürzel");
-    assert!(find_label(&frame(vec![]), "F2").is_some());
-    click_label("Anwenden");
-    assert_eq!(requested.get(), Some((draft, None)));
-    requested.set(None);
-    click_label("Abbrechen");
-    assert_eq!(active.get(), Settings::default());
-
-    click_label("Einstellungen");
-    frame(vec![]);
-    for (tab, label, hint) in [
-        ("Allgemein", "English", "Zeigt die Oberfläche auf Englisch."),
-        (
-            "Allgemein",
-            "Nur JPEG",
-            "Zeigt und importiert nur JPEG-Dateien.",
-        ),
-        (
-            "Allgemein",
-            "RAM-Sparmodus",
-            "Verwendet kleinere Vorschau-Caches und lädt weniger Fotos vor.",
-        ),
-        (
-            "Erscheinungsbild",
-            "Hell",
-            "Verwendet einen hellen Hintergrund mit dunkler Schrift.",
-        ),
-    ] {
-        click_label(tab);
-        frame(vec![egui::Event::PointerMoved(egui::pos2(10.0, 500.0))]);
-        let unhovered = frame(vec![]);
-        assert!(find_label(&unhovered, hint).is_none());
-        let option = label_position(&unhovered, label);
-        frame(vec![egui::Event::PointerMoved(option)]);
-        frame(vec![]);
-        assert!(
-            find_label(&frame(vec![]), hint).is_some(),
-            "missing tooltip for {label}"
-        );
-    }
-    assert_eq!(dialog.borrow().as_ref().unwrap().draft, Settings::default());
-    assert_eq!(dialog.borrow().as_ref().unwrap().photo_mode, None);
-    assert_eq!(requested.get(), None);
-
-    click_label("Allgemein");
-    click_label("English");
-    click_label("Nur JPEG");
-    click_label("RAM-Sparmodus");
-    click_label("Erscheinungsbild");
-    click_label("Hell");
-    let footer = frame(vec![]);
-    assert!(label_position(&footer, "Abbrechen").x < label_position(&footer, "Anwenden").x);
-    assert_eq!(requested.get(), None);
-    assert_eq!(active.get(), Settings::default());
-    assert_eq!(active_mode.get(), Some(PhotoMode::Hybrid));
-    assert_eq!(Language::current(&ctx), Language::German);
-    assert_eq!(Theme::current(&ctx), Theme::Classic);
-
-    click_label("Anwenden");
-    let (saved, mode) = requested.get().expect("Apply sends the draft");
-    assert_eq!(
-        saved,
-        Settings {
-            language: Language::English,
-            ram_saving: Some(true),
-            theme: Theme::Light,
-            ..Settings::default()
-        }
-    );
-    assert_eq!(mode, Some(PhotoMode::JpegOnly));
-    assert!(dialog.borrow().is_some());
-    click_label("Allgemein");
-    click_label("Nur RAW");
-    assert_eq!(dialog.borrow().as_ref().unwrap().draft, saved);
-    assert_eq!(dialog.borrow().as_ref().unwrap().photo_mode, mode);
-    requested.set(None);
-    active.set(saved);
-    active_mode.set(mode);
-    saved.language.apply(&ctx);
-    saved.theme.apply(&ctx);
-
-    click_label("RAW only");
-    assert_eq!(
-        dialog.borrow().as_ref().unwrap().photo_mode,
-        Some(PhotoMode::RawOnly)
-    );
-    click_label("Cancel");
-    assert!(dialog.borrow().is_none());
-    assert_eq!(requested.get(), None);
-    assert_eq!(active.get(), saved);
-    assert_eq!(active_mode.get(), Some(PhotoMode::JpegOnly));
-
-    click_label("Settings");
-    assert_eq!(dialog.borrow().as_ref().unwrap().draft, saved);
-    click_label("Hybrid");
-    frame(vec![egui::Event::Key {
-        key: egui::Key::Escape,
-        physical_key: Some(egui::Key::Escape),
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }]);
-    assert!(dialog.borrow().is_none());
-    assert_eq!(requested.get(), None);
-
-    let mut customized = saved;
-    customized.shortcuts = draft.shortcuts;
-    active.set(customized);
-    click_label("Settings");
-    click_label("RAW only");
-    click_label("Restore defaults");
-    frame(vec![]);
-    assert!(find_label(&frame(vec![]), "Restore default settings?").is_some());
-    assert_eq!(requested.get(), None);
-    click_label("Cancel");
-    assert_eq!(dialog.borrow().as_ref().unwrap().draft, customized);
-    assert_eq!(
-        dialog.borrow().as_ref().unwrap().photo_mode,
-        Some(PhotoMode::RawOnly)
-    );
-    assert_eq!(requested.get(), None);
-    click_label("Restore defaults");
-    click_label("Reset");
-    assert_eq!(requested.get(), Some((Settings::default(), None)));
-    assert!(dialog.borrow().as_ref().unwrap().reset_source_mode);
-}
-
-#[test]
-fn transfer_counts_follow_job_replacements_and_duplicate_events() {
-    use crate::catalog::{Kind, SourceFile};
-
-    let temp = tempfile::tempdir().unwrap();
-    let folder = Folder::read(temp.path()).unwrap();
-    let job = |name: &str| {
-        Job::new(
-            folder.clone(),
-            folder.clone(),
-            vec![SourceFile {
-                relative: name.into(),
-                kind: Kind::Raw,
-                len: 1,
-                modified: std::time::SystemTime::UNIX_EPOCH,
-                identity: FileIdentity(1, 1),
-            }],
-        )
-        .unwrap()
-    };
-    let mut active = job("active.nef");
-    active.state = State::Copying;
-    let mut transfers = Transfers::initial(vec![active.clone()]);
-    transfers.update(job("queued.nef"));
-    transfers.update(active.clone());
-    assert_eq!(transfers.jobs.len(), 2);
-    assert_eq!(transfers.counts.copying, 1);
-    assert_eq!(transfers.counts.pending, 1);
-
-    active.state = State::WaitingForSource;
-    transfers.update(active.clone());
-    assert_eq!(transfers.counts.copying, 0);
-    assert_eq!(transfers.counts.attention, 1);
-
-    active.state = State::Imported;
-    let index = transfers.find(&active.id).unwrap();
-    transfers.update(active);
-    assert_eq!(transfers.jobs[index].state, State::Imported);
-    assert_eq!(transfers.counts.imported, 1);
-    assert_eq!(transfers.counts.attention, 0);
-    assert_eq!(transfers.counts.pending, 1);
 }

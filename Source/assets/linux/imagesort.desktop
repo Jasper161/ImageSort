@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ImageSort
+Comment=Review and import camera photos
+Exec=imagesort
+Icon=imagesort
+StartupWMClass=imagesort
+Terminal=false
+Categories=Graphics;Photography;

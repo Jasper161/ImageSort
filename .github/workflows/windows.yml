@@ -1,0 +1,154 @@
+name: Windows x64 installer
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Build signed candidate artifacts from develop
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NASM
+        run: |
+          choco install nasm --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "${env:ProgramFiles}\NASM" >> $env:GITHUB_PATH
+      - name: Build, test and check DLL imports
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $env:CMAKE_GENERATOR = 'Ninja'
+          $env:_CL_ = '/Z7'
+          $env:CMAKE_TOOLCHAIN_FILE = Join-Path $env:RUNNER_TEMP 'imagesort-msvc.cmake'
+          'set(CMAKE_TRY_COMPILE_CONFIGURATION Release CACHE STRING "" FORCE)' | Set-Content $env:CMAKE_TOOLCHAIN_FILE
+          nasm -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --release --locked --manifest-path Source/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-windows-dependencies.ps1
+          cargo +stable test --release --locked --manifest-path Source/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:IMAGESORT_INSTALLER_FIXTURE = Join-Path $env:RUNNER_TEMP 'installer-fixture'
+          cargo +stable test --release --locked --manifest-path Source/Cargo.toml import::tests::seed_windows_installer_state -- --exact --ignored
+          exit $LASTEXITCODE
+      - name: Package the installer and portable executable
+        run: |
+          cargo +stable install --version 0.9.3 --locked --features cli cargo-about
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dist = Join-Path $env:RUNNER_TEMP 'windows-validation'
+          ./scripts/package-windows.ps1 -OutputDirectory "$dist/current"
+          $source = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'baseline-source')
+          $olderExe = Join-Path $source.FullName 'imagesort.exe'
+          Copy-Item Source/target/release/imagesort.exe -Destination $olderExe
+          # A test-only overlay makes the baseline executable distinguishable by hash.
+          $file = [IO.File]::Open($olderExe, [IO.FileMode]::Append)
+          try { $file.WriteByte(0) } finally { $file.Dispose() }
+          ./scripts/package-windows.ps1 -Version '0.0.0' -Executable $olderExe -OutputDirectory "$dist/baseline" `
+            -LicenseDirectory "$dist/current/Licenses"
+          Remove-Item -LiteralPath "$dist/baseline/imagesort.exe"
+          Remove-Item -LiteralPath "$dist/baseline/ImageSort-0.0.0-windows-x64-portable.zip"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/installer-fixture" -Destination "$dist/fixture" -Recurse
+          Copy-Item scripts/test-windows-installer.ps1 -Destination $dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImageSort-windows-x64-installer-validation
+          path: ${{ runner.temp }}/windows-validation
+          if-no-files-found: error
+
+  installer-test:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ImageSort-windows-x64-installer-validation
+      - name: Test installation, launch, update and removal on a fresh runner
+        run: |
+          $setup = (Get-ChildItem ./current -Filter '*-setup.exe').FullName
+          ./test-windows-installer.ps1 -BaselineSetup ./baseline/ImageSort-0.0.0-windows-x64-setup.exe `
+            -Setup $setup -Standalone ./current/imagesort.exe -Fixture ./fixture -Headless
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImageSort-windows-x64-test-installer
+          path: current/*-setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImageSort-windows-x64-test-portable
+          path: current/*-portable.zip
+          if-no-files-found: error
+
+  sign:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && inputs.sign
+    needs: installer-test
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: windows-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ImageSort-windows-x64-installer-validation
+          path: validation
+      - name: Sign, timestamp and verify candidate artifacts
+        id: sign
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          if (!$env:WINDOWS_SIGNING_PFX_BASE64 -or !$env:WINDOWS_SIGNING_PFX_PASSWORD) {
+            Write-Output '::notice::Windows signing secrets are unavailable. Download the unsigned test artifacts.'
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'imagesort-signing.pfx'
+          $certificate = $null
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
+            $password = ConvertTo-SecureString $env:WINDOWS_SIGNING_PFX_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:/CurrentUser/My |
+              Where-Object HasPrivateKey | Select-Object -First 1
+            if (!$certificate) { throw 'No signing certificate with a private key in the PFX' }
+            $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+            $signTool = Get-ChildItem -LiteralPath $sdk -Directory | Where-Object Name -Match '^10\.' |
+              Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Join-Path $_.FullName 'x64/signtool.exe' } |
+              Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (!$signTool) { throw 'Windows SDK SignTool was not found' }
+            $env:PATH = (Split-Path -Parent $signTool) + ';' + $env:PATH
+            $version = (Get-ChildItem validation/current -Filter '*-setup.exe').VersionInfo.ProductVersion.Trim()
+            ./scripts/package-windows.ps1 -Version $version -Executable validation/current/imagesort.exe `
+              -OutputDirectory signed -SigningThumbprint $certificate.Thumbprint `
+              -LicenseDirectory validation/current/Licenses
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx }
+            if ($certificate) { Remove-Item -LiteralPath "Cert:/CurrentUser/My/$($certificate.Thumbprint)" }
+          }
+          $setup = (Get-ChildItem signed -Filter '*-setup.exe').FullName
+          ./scripts/test-windows-installer.ps1 -BaselineSetup validation/baseline/ImageSort-0.0.0-windows-x64-setup.exe `
+            -Setup $setup -Standalone signed/imagesort.exe -Fixture validation/fixture -Headless
+          'ready=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.ready == 'true'
+        with:
+          name: ImageSort-windows-x64-signed-candidates
+          path: |
+            signed/*-setup.exe
+            signed/*-portable.zip
+          if-no-files-found: error

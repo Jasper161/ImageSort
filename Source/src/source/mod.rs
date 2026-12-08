@@ -1,7 +1,15 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+pub(crate) use linux::{BTRFS_MAGIC, btrfs_info};
+#[cfg(target_os = "linux")]
 pub use linux::{Directory, Root};
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::identity;
+#[cfg(target_os = "macos")]
+pub use macos::{Directory, Root};
 #[cfg(windows)]
 pub(crate) mod windows;
 #[cfg(windows)]

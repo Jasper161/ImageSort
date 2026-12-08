@@ -6,6 +6,11 @@ use std::process::{self, Command};
 use crate::catalog::{Kind, SourceFile};
 use crate::source::{Root, file_identity};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::coordinator::validate_pair;
+#[cfg(target_os = "linux")]
+use super::coordinator::verify_intent;
+use super::coordinator::{Coordinator, SOURCE_RETRY_INTERVAL};
 use super::journal::Journal;
 use super::model::{Folder, Job, State};
 use super::transfer::{Failure, Hooks, Point, run};
@@ -64,7 +69,7 @@ impl Fixture {
         let (outgoing, events) = crossbeam_channel::bounded(4);
         let db = self.db.clone();
         let worker = std::thread::spawn(move || {
-            super::Coordinator::start(
+            Coordinator::start(
                 db,
                 incoming,
                 outgoing,
@@ -116,6 +121,189 @@ fn perform(journal: &mut Journal, job: &mut Job, hooks: impl Hooks) -> Result<()
 
 #[path = "viewer_benchmark.rs"]
 mod viewer_benchmark;
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "the Linux workflow mounts a disposable Btrfs filesystem"]
+fn legacy_btrfs_destination_is_rejected_after_reload() {
+    let mount = PathBuf::from(std::env::var_os("IMAGESORT_BTRFS_TEST").unwrap());
+    let mut fixture = Fixture::new();
+    fixture.source = mount.join("source");
+    fs::create_dir_all(fixture.source.join("DCIM/100MEDIA")).unwrap();
+    let member = fixture.file("camera.JPG", b"original on a removable Btrfs volume");
+    let source = Folder::read(&fixture.source).unwrap();
+    let destination = Folder::read(&mount.join("destination")).unwrap();
+    assert_ne!(source.identity.0, destination.identity.0);
+
+    let mut legacy = serde_json::to_value(&destination).unwrap();
+    assert!(
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("btrfs_uuid")
+            .is_some()
+    );
+    let legacy: Folder = serde_json::from_value(legacy).unwrap();
+    let mut job = Job::new(source.clone(), legacy.clone(), vec![member]).unwrap();
+    job.state = State::Deferred;
+    {
+        let mut journal = fixture.open();
+        journal.save_destination(&legacy).unwrap();
+        journal.accept(&job).unwrap();
+    }
+
+    let journal = fixture.open();
+    let saved = journal.last_destination().unwrap().unwrap();
+    let error = validate_pair(&source, &saved).unwrap_err();
+    assert!(error.to_string().contains("different volume"));
+
+    let mut job = journal.list().unwrap().remove(0);
+    let root = source.check().unwrap();
+    let error = verify_intent(&root, &source, &job).unwrap_err();
+    assert!(error.to_string().contains("different volume"));
+
+    job.destination = Folder::read(&fixture.target).unwrap();
+    verify_intent(&root, &source, &job).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "scripts/test-macos-media.sh supplies a disposable mounted image"]
+fn macos_card_image() {
+    let work = PathBuf::from(std::env::var_os("IMAGESORT_MEDIA_TEST").unwrap());
+    let mount = PathBuf::from(std::env::var_os("IMAGESORT_MEDIA_MOUNT").unwrap());
+    let mut journal = Journal::open(&work.join("journal")).unwrap();
+    let card = mount.join("DCIM");
+    let relative = Path::new("camera.JPG");
+    let bytes = b"original on a removable volume";
+    let destination = work.join("copies");
+    match std::env::var("IMAGESORT_MEDIA_PHASE").unwrap().as_str() {
+        "seed" => {
+            fs::create_dir(&card).unwrap();
+            fs::create_dir(mount.join("other")).unwrap();
+            fs::write(card.join(relative), bytes).unwrap();
+            let fresh = fs::File::open(card.join(relative)).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            if matches!(fresh.metadata().unwrap().ino(), 0 | u64::MAX) {
+                assert!(file_identity(&fresh).is_err());
+            }
+        }
+        "prepare" => {
+            fs::create_dir(&destination).unwrap();
+            let source = Folder::read(&card).unwrap();
+            assert!(!super::destination::is_fixed(&source).unwrap());
+            assert!(validate_pair(&source, &Folder::read(&mount).unwrap()).is_err());
+            let sibling = mount.join("other");
+            assert!(validate_pair(&source, &Folder::read(&sibling).unwrap()).is_err());
+            let root = source.check().unwrap();
+            let file = root.open_file(relative).unwrap();
+            let metadata = file.metadata().unwrap();
+            let member = SourceFile {
+                kind: Kind::Jpeg,
+                relative: relative.into(),
+                len: metadata.len(),
+                modified: metadata.modified().unwrap(),
+                identity: file_identity(&file).unwrap(),
+            };
+            let target = Folder::read(&destination).unwrap();
+            validate_pair(&source, &target).unwrap();
+            journal
+                .accept(&Job::new(source, target, vec![member]).unwrap())
+                .unwrap();
+        }
+        "offline" => {
+            let mut job = journal.list().unwrap().remove(0);
+            assert!(
+                matches!(perform(&mut journal, &mut job, |_| Ok(())), Err(failure) if failure.waiting)
+            );
+            assert!(!destination.join("JPEG/camera.JPG").exists());
+        }
+        "resume" => {
+            let mut job = journal.list().unwrap().remove(0);
+            assert_eq!(
+                job.source.session_key(),
+                Folder::read(&card).unwrap().session_key()
+            );
+            successful(&mut journal, &mut job);
+            let copy = destination.join("JPEG/camera.JPG");
+            assert_eq!(fs::read(&copy).unwrap(), bytes);
+            super::transfer::undo(&job).unwrap();
+            assert!(!copy.exists());
+            assert_eq!(fs::read(card.join(relative)).unwrap(), bytes);
+        }
+        phase => panic!("Unknown disk image test phase {phase}"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "scripts/test-macos-installer.sh prepares a clean runner and journal"]
+fn seed_macos_installer_state() {
+    assert_eq!(
+        std::env::var("IMAGESORT_SEED_INSTALLER_TEST").as_deref(),
+        Ok("1")
+    );
+    let mut journal = Journal::open(&super::journal::location().unwrap()).unwrap();
+    assert!(journal.list().unwrap().is_empty());
+    journal
+        .save_settings(super::Settings {
+            language: crate::language::Language::English,
+            ram_saving: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let fixture = Fixture::new();
+    let mut job = fixture.pair();
+    journal.accept(&job).unwrap();
+    successful(&mut journal, &mut job);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "the Windows installer test supplies a disposable fixture directory"]
+fn seed_windows_installer_state() {
+    seed_installer_state(PathBuf::from(
+        std::env::var_os("IMAGESORT_INSTALLER_FIXTURE").unwrap(),
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "scripts/build-linux-deb.sh supplies a disposable fixture directory"]
+fn seed_linux_installer_state() {
+    seed_installer_state(PathBuf::from(
+        std::env::var_os("IMAGESORT_LINUX_INSTALLER_FIXTURE").unwrap(),
+    ));
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn seed_installer_state(root: PathBuf) {
+    assert!(root.is_absolute());
+    fs::create_dir(&root).unwrap();
+    let photos = root.join("photos");
+    fs::create_dir(&photos).unwrap();
+    let mut journal = Journal::open(&root.join("state")).unwrap();
+    journal
+        .save_settings(super::Settings {
+            language: crate::language::Language::English,
+            ram_saving: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let fixture = Fixture::new();
+    let jpeg = crate::preview::tests::jpeg_fixture();
+    let mut job = Job::new(
+        Folder::read(&fixture.source).unwrap(),
+        Folder::read(&photos).unwrap(),
+        vec![fixture.file("camera.JPG", &jpeg)],
+    )
+    .unwrap();
+    journal.accept(&job).unwrap();
+    successful(&mut journal, &mut job);
+    assert_eq!(fs::read(photos.join("JPEG/camera.JPG")).unwrap(), jpeg);
+}
 
 fn successful(journal: &mut Journal, job: &mut Job) {
     if let Err(failure) = perform(journal, job, |_| Ok(())) {
@@ -613,7 +801,7 @@ fn disk_full_during_staging_preserves_acceptance_and_retries_from_zero() {
             assert!(partial > 0 && partial < bytes.len());
             #[cfg(windows)]
             let disk_full = 112;
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             let disk_full = 28;
             Err(io::Error::from_raw_os_error(disk_full))
         }
@@ -670,7 +858,7 @@ fn capacity_check_counts_both_members_before_staging_either() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn private_journal_preserves_existing_jobs_and_tightens_permissions() {
     use std::os::unix::fs::PermissionsExt;
@@ -1036,7 +1224,7 @@ fn release_waits_for_source_handles_and_is_revoked_by_an_offline_keep() {
 
         let absent = fixture.source.with_file_name("absent");
         fs::rename(&fixture.source, &absent).unwrap();
-        assert!(events.recv_timeout(super::SOURCE_RETRY_INTERVAL + Duration::from_millis(200)).is_err());
+        assert!(events.recv_timeout(SOURCE_RETRY_INTERVAL + Duration::from_millis(200)).is_err());
         commands.send(Command::Accept { token: 9, files: vec![file] }).unwrap();
         assert!(matches!(next_event(events), Event::Accepted(9, Ok(job)) if job.state == State::Deferred));
         assert!(matches!(next_event(events), Event::ReleaseReady(false)));
@@ -1668,7 +1856,7 @@ fn coordinator_remembers_the_last_valid_destination_for_the_picker() {
 
 #[test]
 fn coordinator_reopens_a_late_source_until_another_source_is_chosen() {
-    use super::{Command, Event, FolderKind, SOURCE_RETRY_INTERVAL};
+    use super::{Command, Event, FolderKind};
     use crossbeam_channel::RecvTimeoutError;
     use std::time::Duration;
 
@@ -1763,7 +1951,7 @@ fn interrupted_publication_does_not_adopt_a_foreign_identical_file() {
     assert_eq!(fs::read(foreign).unwrap(), b"JPEG bytes");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn destination_replaced_with_link_cannot_redirect_publication_into_source() {
     let fixture = Fixture::new();

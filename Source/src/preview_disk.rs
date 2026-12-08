@@ -9,11 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crossbeam_channel::{Receiver, Sender, bounded, select_biased, unbounded};
 use serde::{Deserialize, Serialize};
 
-use crate::browse::Key;
 use crate::catalog::SourceFile;
 use crate::preferences::PreviewCacheLimit;
 use crate::preview::{
-    EXIF_FIELDS, MAX_FIT_BYTES, PixelRegion, Preview, Representation, opaque_jpeg_image,
+    EXIF_FIELDS, Key, MAX_FIT_BYTES, PixelRegion, Preview, Representation, opaque_jpeg_image,
 };
 
 const ENTRY_LIMIT: usize = 2048;
@@ -167,6 +166,8 @@ fn cache_directory() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    #[cfg(target_os = "macos")]
+    let base = PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches");
     base.is_absolute()
         .then(|| base.join("ImageSort").join(DIRECTORY))
 }
@@ -372,7 +373,7 @@ fn write_queue(
 impl<'a> Writer<'a> {
     fn open(directory: &'a Path, budget: u64) -> io::Result<Self> {
         let mut builder = fs::DirBuilder::new();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
@@ -492,7 +493,7 @@ impl<'a> Writer<'a> {
         let staging = self.directory.join(STAGING);
         let written = (|| {
             let mut options = OpenOptions::new();
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);

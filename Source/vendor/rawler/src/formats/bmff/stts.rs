@@ -1,3 +1,4 @@
+// Modified from Rawler 0.8.0 for ImageSort on 2026-11-29.
 // SPDX-License-Identifier: MIT
 // Copyright 2020 Alfred Gutierrez
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>

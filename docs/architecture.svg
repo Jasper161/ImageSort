@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" contentScriptType="application/ecmascript" contentStyleType="text/css" height="788px" preserveAspectRatio="none" style="width:918px;height:788px;" version="1.1" viewBox="0 0 918 788" width="918px" zoomAndPan="magnify"><defs/><g><text fill="#203040" font-family="DejaVu Sans" font-size="18" lengthAdjust="spacingAndGlyphs" textLength="205" x="360" y="16.708">ImageSort components</text><!--MD5=[930cf9476a9dbe51d5d6eb80e152d336]
+cluster ImageSort process--><polygon fill="#F7F9FC" points="22,136.9531,177,136.9531,184,159.25,485,159.25,485,649.9531,22,649.9531,22,136.9531" style="stroke: #A5B6C5; stroke-width: 1.5;"/><line style="stroke: #A5B6C5; stroke-width: 1.5;" x1="22" x2="184" y1="159.25" y2="159.25"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" font-weight="bold" lengthAdjust="spacingAndGlyphs" textLength="149" x="26" y="151.9482">ImageSort process</text><!--MD5=[bf1b4add2ee2e1b53e65912b20fb7ef4]
+entity ui--><rect fill="#EAF2FC" height="52.5938" style="stroke: #7190A9; stroke-width: 1.5;" width="210" x="126" y="171.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="121" y="176.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="121" y="214.5469"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="190" x="136" y="194.9482">Window and review session</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="142" x="136" y="211.2451">eframe / egui / wgpu</text><!--MD5=[f6885525e8e6a31dbdf82ff119aecf71]
+entity previews--><rect fill="#EAF2FC" height="52.5938" style="stroke: #7190A9; stroke-width: 1.5;" width="202" x="38" y="343.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="33" y="348.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="33" y="386.5469"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="180" x="48" y="366.9482">Scan and preview workers</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="182" x="48" y="383.2451">Catalog, TurboJPEG, rawler</text><!--MD5=[4d302acd527bc9f790d99ea65b823e73]
+entity coordinator--><rect fill="#EAF2FC" height="36.2969" style="stroke: #7190A9; stroke-width: 1.5;" width="147" x="252.5" y="285.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="247.5" y="290.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="247.5" y="312.25"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="127" x="262.5" y="308.9482">Import coordinator</text><!--MD5=[8337bbc39b7a5639b80404cb3ca395da]
+entity transfer--><rect fill="#EAF2FC" height="52.5938" style="stroke: #7190A9; stroke-width: 1.5;" width="222" x="215" y="423.4531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="210" y="428.4531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="210" y="466.0469"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="108" x="225" y="446.4482">Transfer worker</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="202" x="225" y="462.7451">Stage, publish, recover, undo</text><!--MD5=[c249f364d83a401275c0ae35335e5f45]
+entity source--><rect fill="#EAF2FC" height="52.5938" style="stroke: #7190A9; stroke-width: 1.5;" width="214" x="38" y="580.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="33" y="585.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="33" y="623.5469"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="72" x="48" y="603.9482">Source I/O</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="194" x="48" y="620.2451">Priority, leases, file validation</text><!--MD5=[f8ae57664648fb8f459da58ac811a88a]
+entity destination--><rect fill="#EAF2FC" height="52.5938" style="stroke: #7190A9; stroke-width: 1.5;" width="192" x="277" y="580.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="272" y="585.9531"/><rect fill="#EAF2FC" height="5" style="stroke: #7190A9; stroke-width: 1.5;" width="10" x="272" y="623.5469"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="136" x="287" y="603.9482">Destination adapter</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="172" x="287" y="620.2451">Linux / macOS / Windows</text><!--MD5=[dfa90a4a1c6e5b65768b932eff7ea778]
+entity desktop--><rect fill="#F0F6EE" height="52.5938" style="stroke: #000000; stroke-width: 1.5;" width="230" x="116" y="28.9531"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="120" x="126" y="51.9482">Desktop services</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="210" x="126" y="68.2451">Win32 / AppKit / X11 / Wayland</text><!--MD5=[23ec4f1fff159d71b633b9f85a9aab58]
+entity cache--><polygon fill="#F0F6EE" points="501,502.9531,547,502.9531,554,523.9531,721,523.9531,721,558.5469,501,558.5469,501,502.9531" style="stroke: #7D9982; stroke-width: 1.5;"/><line style="stroke: #7D9982; stroke-width: 1.5;" x1="501" x2="554" y1="523.9531" y2="523.9531"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="190" x="511" y="543.9482">Persistent fit-preview cache</text><!--MD5=[a59858fddfc07148e528420a7565f3a9]
+entity originals--><polygon fill="#F0F6EE" points="55,712.9531,101,712.9531,108,733.9531,229,733.9531,229,768.5469,55,768.5469,55,712.9531" style="stroke: #7D9982; stroke-width: 1.5;"/><line style="stroke: #7D9982; stroke-width: 1.5;" x1="55" x2="108" y1="733.9531" y2="733.9531"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="144" x="65" y="753.9482">Source card or folder</text><!--MD5=[8a9c864853809bde54ebee247e81a41a]
+entity journal--><path d="M741.5,428.9531 C741.5,418.9531 824,418.9531 824,418.9531 C824,418.9531 906.5,418.9531 906.5,428.9531 L906.5,470.5469 C906.5,480.5469 824,480.5469 824,480.5469 C824,480.5469 741.5,480.5469 741.5,470.5469 L741.5,428.9531 " fill="#F0F6EE" style="stroke: #7D9982; stroke-width: 1.5;"/><path d="M741.5,428.9531 C741.5,438.9531 824,438.9531 824,438.9531 C824,438.9531 906.5,438.9531 906.5,428.9531 " fill="none" style="stroke: #7D9982; stroke-width: 1.5;"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="94" x="751.5" y="455.9482">SQLite journal</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="145" x="751.5" y="472.2451">Jobs, review, settings</text><!--MD5=[44793c62249599c23c919b20d1693da0]
+entity outputs--><polygon fill="#F0F6EE" points="254.5,704.9531,300.5,704.9531,307.5,725.9531,499.5,725.9531,499.5,776.8438,254.5,776.8438,254.5,704.9531" style="stroke: #7D9982; stroke-width: 1.5;"/><line style="stroke: #7D9982; stroke-width: 1.5;" x1="254.5" x2="307.5" y1="725.9531" y2="725.9531"/><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="122" x="264.5" y="745.9482">Destination folder</text><text fill="#203040" font-family="DejaVu Sans" font-size="14" lengthAdjust="spacingAndGlyphs" textLength="215" x="264.5" y="762.2451">JPEG/ · RAW/ · ImageSort-Undo/</text><!--MD5=[0d1a3e1802c30cd33d3235ad6b775f7c]
+link desktop to ui--><path d="M231,87.2131 C231,110.6931 231,142.9031 231,166.4431 " fill="none" id="desktop-ui" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="231,171.6331,235,162.6331,231,166.6331,227,162.6331,231,171.6331" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="231,81.9831,227,90.9831,231,86.9831,235,90.9831,231,81.9831" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="176" x="232" y="117.02">folder drops and file actions</text><!--MD5=[e3cd6748ebfc49a7628cae728dd163d3]
+link ui to previews--><path d="M129.9,227.8031 C122.59,233.1331 116.1,239.4431 111,246.9531 C92.22,274.5831 105.93,312.9931 119.98,339.4031 " fill="none" id="ui-previews" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="122.41,343.8531,121.6231,334.0358,120.0208,339.4609,114.5956,337.8585,122.41,343.8531" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="134.05,224.9531,124.3675,226.7557,129.9298,227.7858,128.8997,233.3481,134.05,224.9531" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="172" x="112" y="260.02">scan batches and previews</text><!--MD5=[a72e54b180ba4d07a1f4670f126d986d]
+link ui to coordinator--><path d="M271.22,228.1331 C278.2,233.9731 285.1,240.3531 291,246.9531 C300.23,257.2731 308.54,270.3131 314.74,281.2131 " fill="none" id="ui-coordinator" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="317.27,285.7431,316.3577,275.9366,314.8248,281.3818,309.3796,279.8489,317.27,285.7431" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="267.35,224.9531,271.7774,233.7508,271.2179,228.1216,276.847,227.5622,267.35,224.9531" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="147" x="305" y="260.02">commands and events</text><!--MD5=[2d3ca9eca349b123bd52b28346ed4c18]
+link coordinator to transfer--><path d="M326,327.3131 C326,351.6831 326,390.8431 326,418.1131 " fill="none" id="coordinator-transfer" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="326,423.4031,330,414.4031,326,418.4031,322,414.4031,326,423.4031" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="326,322.0331,322,331.0331,326,327.0331,330,331.0331,326,322.0331" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="134" x="327" y="375.02">jobs and checkpoints</text><!--MD5=[687a5025a2bf9698a7c2726f8700e8ef]
+link previews to source--><path d="M122.59,397.1731 C119.06,403.9931 115.83,411.5331 114,418.9531 C100.52,473.5131 118.71,538.4931 132.38,575.8531 " fill="none" id="previews-&gt;source" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="134.2,580.7231,134.8115,570.8933,132.4569,576.0368,127.3134,573.6822,134.2,580.7231" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="86" x="115" y="454.52">read originals</text><!--MD5=[893a531a98cdd67acc97907f5f8fe338]
+link transfer to source--><path d="M214.86,472.8531 C198.45,480.1731 183.05,489.9331 171,502.9531 C152.87,522.5531 146.91,552.8831 145.17,575.6531 " fill="none" id="transfer-&gt;source" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="144.84,580.6731,149.4232,571.9556,145.1688,575.6839,141.4405,571.4296,144.84,580.6731" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="149" x="172" y="535.52">read accepted originals</text><!--MD5=[ac1dd379cebd0257f59d5ed083212db1]
+link transfer to destination--><path d="M325.93,476.6631 C326.66,499.0931 329.66,532.1431 340,558.9531 C342.26,564.8131 345.38,570.6331 348.81,576.1031 " fill="none" id="transfer-&gt;destination" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="351.75,580.5931,350.1628,570.873,349.0095,576.411,343.4715,575.2578,351.75,580.5931" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="147" x="341" y="535.52">publish or move copies</text><!--MD5=[f00ae4e84ff33909c761147a31f85030]
+link previews to cache--><path d="M240.27,385.8731 C326.89,398.3731 439.16,415.0631 449,418.9531 C497.25,438.0231 545.38,473.6431 576.48,499.3931 " fill="none" id="previews-&gt;cache" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="580.56,502.8031,576.2229,493.9606,576.7247,499.5952,571.0902,500.0971,580.56,502.8031" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="162" x="553" y="454.52">reuse or save fit previews</text><!--MD5=[9642b196ab7fa968f5aee465f08700d2]
+link source to originals--><path d="M144.41,634.1231 C143.94,655.1031 143.26,684.9031 142.74,707.5331 " fill="none" id="source-&gt;originals" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="142.63,712.5331,146.8346,703.6269,142.7443,707.5344,138.8367,703.4441,142.63,712.5331" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="108" x="145" y="679.02">read-only access</text><!--MD5=[559268387c83966eea930316e110e170]
+link coordinator to journal--><path d="M388.98,321.9831 C413.65,328.7231 442.18,336.6031 468,343.9531 C559.69,370.0631 664.3,401.0631 736.28,422.5831 " fill="none" id="coordinator-&gt;journal" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="741.4,424.1131,733.9149,417.712,736.6077,422.6869,731.6329,425.3797,741.4,424.1131" style="stroke: #52677A; stroke-width: 1.0;"/><text fill="#203040" font-family="DejaVu Sans" font-size="13" lengthAdjust="spacingAndGlyphs" textLength="85" x="644" y="375.02">durable state</text><!--MD5=[f9593adde41ba58827f6f47b2405c674]
+link destination to outputs--><path d="M373.78,634.1231 C374.35,652.8031 375.13,678.4731 375.78,699.8431 " fill="none" id="destination-&gt;outputs" style="stroke: #52677A; stroke-width: 1.0;"/><polygon fill="#52677A" points="375.93,704.9031,379.6453,695.7819,375.7729,699.9056,371.6493,696.0332,375.93,704.9031" style="stroke: #52677A; stroke-width: 1.0;"/><!--MD5=[a515ed20328c83bfb526b7e92a88ebd2]
+@startuml
+title ImageSort components
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontColor #203040
+skinparam ArrowColor #52677A
+skinparam componentStyle rectangle
+skinparam component {
+  BackgroundColor #EAF2FC
+  BorderColor #7190A9
+}
+skinparam package {
+  BackgroundColor #F7F9FC
+  BorderColor #A5B6C5
+}
+skinparam folder {
+  BackgroundColor #F0F6EE
+  BorderColor #7D9982
+}
+skinparam database {
+  BackgroundColor #F0F6EE
+  BorderColor #7D9982
+}
+skinparam nodesep 25
+skinparam ranksep 44
+
+rectangle "Desktop services\nWin32 / AppKit / X11 / Wayland" as desktop #F0F6EE
+
+package "ImageSort process" {
+  [Window and review session\neframe / egui / wgpu] as ui
+  [Scan and preview workers\nCatalog, TurboJPEG, rawler] as previews
+  [Import coordinator] as coordinator
+  [Transfer worker\nStage, publish, recover, undo] as transfer
+  [Source I/O\nPriority, leases, file validation] as source
+  [Destination adapter\nLinux / macOS / Windows] as destination
+
+  ui <-up-> desktop : folder drops and file actions
+  ui <-down-> previews : scan batches and previews
+  ui <-down-> coordinator : commands and events
+  coordinator <-down-> transfer : jobs and checkpoints
+  previews -down-> source : read originals
+  transfer -down-> source : read accepted originals
+  transfer -down-> destination : publish or move copies
+}
+
+folder "Persistent fit-preview cache" as cache
+folder "Source card or folder" as originals
+database "SQLite journal\nJobs, review, settings" as journal
+folder "Destination folder\nJPEG/ · RAW/ · ImageSort-Undo/" as outputs
+
+previews -down-> cache : reuse or save fit previews
+source -down-> originals : read-only access
+coordinator -down-> journal : durable state
+destination -down-> outputs
+@enduml
+
+PlantUML version 1.2020.02(Sun Mar 01 10:22:07 UTC 2020)
+(GPL source distribution)
+Java Runtime: OpenJDK Runtime Environment
+JVM: OpenJDK 64-Bit Server VM
+Java Version: 17.0.21.1+2-1-deb12u1-Debian
+Operating System: Linux
+Default Encoding: ANSI_X3.4-1968
+Language: en
+Country: US
+--></g></svg>

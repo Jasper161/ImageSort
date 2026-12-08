@@ -61,6 +61,11 @@ fn disk_full_code(code: Option<i32>) -> bool {
     matches!(code, Some(28 | 122))
 }
 
+#[cfg(target_os = "macos")]
+fn disk_full_code(code: Option<i32>) -> bool {
+    matches!(code, Some(libc::ENOSPC | libc::EDQUOT))
+}
+
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Self {
@@ -75,6 +80,11 @@ fn source_error(error: io::Error) -> Failure {
     let disconnected = matches!(error.raw_os_error(), Some(3 | 15 | 21 | 55 | 1117 | 1167));
     #[cfg(target_os = "linux")]
     let disconnected = matches!(error.raw_os_error(), Some(5 | 6 | 19 | 116 | 123));
+    #[cfg(target_os = "macos")]
+    let disconnected = matches!(
+        error.raw_os_error(),
+        Some(libc::EIO | libc::ENXIO | libc::ENODEV | libc::ESTALE)
+    );
     Failure {
         waiting: disconnected
             || matches!(
@@ -645,7 +655,7 @@ fn recovered_owner(_file: &File, recorded: &Stamp, observed: &Stamp) -> bool {
         // NTFS tunneling can assign an old creation timestamp when a name is reused.
         super::destination::is_ntfs(_file) && recorded.same_identity(observed)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         recorded.can_remove() && recorded == observed
     }

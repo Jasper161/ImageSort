@@ -1,0 +1,43 @@
+# Maintainer: ImageSort contributors
+pkgname=imagesort
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Review and import camera photos'
+arch=('x86_64')
+url='https://github.com/Jasper161/ImageSort'
+license=('LicenseRef-ImageSort')
+# ELF imports and libraries loaded by winit, Wayland clipboard and wgpu.
+depends=('glibc' 'libgcc' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb'
+         'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader'
+         'hicolor-icon-theme' 'xdg-utils' 'xdg-desktop-portal')
+makedepends=('rust' 'cmake' 'nasm' 'desktop-file-utils' 'python' 'cargo-about')
+optdepends=('xdg-desktop-portal-gnome: File chooser for GNOME'
+            'xdg-desktop-portal-kde: File chooser for Plasma'
+            'xdg-desktop-portal-gtk: File chooser for Xfce and GTK fallback for other desktops'
+            'xdg-desktop-portal-lxqt: File chooser for LXQt')
+options=('!debug' '!lto')
+# Local archive of this checkout. See docs/development.md for the release-archive variant.
+source=('imagesort-source.tar.gz')
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$srcdir"
+    local package_id
+    package_id=$(cargo pkgid --locked --manifest-path Source/Cargo.toml)
+    if [[ ${IMAGESORT_TEST_BASELINE:-0} == 1 ]]; then
+        printf '0.0.0\n'
+    else
+        local version=${package_id##*#}
+        printf '%s\n' "${version##*@}"
+    fi
+}
+
+build() {
+    cd "$srcdir"
+    cargo build --release --locked --manifest-path Source/Cargo.toml
+}
+
+package() {
+    cd "$srcdir"
+    bash scripts/install-linux-payload.sh Source/target/release/imagesort "$pkgdir" usr/share/licenses/imagesort
+}

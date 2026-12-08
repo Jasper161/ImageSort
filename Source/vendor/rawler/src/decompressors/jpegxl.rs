@@ -1,3 +1,4 @@
+// Modified from Rawler 0.8.0 for ImageSort on 2026-11-25.
 // SPDX-License-Identifier: LGPL-2.1
 // Copyright 2025 Daniel Vogelbacher <daniel@chaospixel.com>
 

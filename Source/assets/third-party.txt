@@ -1,0 +1,26 @@
+ImageSort third-party notices
+
+Rawler 0.8.0
+ImageSort uses a modified copy of Rawler, statically linked under the GNU
+Lesser General Public License, version 2.1. See Rawler-LICENSE.txt and
+Rawler-IMAGESORT.md for the license and a description of the changes.
+
+To rebuild a published release with a modified Rawler, download the source
+archive offered alongside its binaries at:
+https://github.com/Jasper161/ImageSort/releases
+
+Edit Source/vendor/rawler in that archive. Install the native development
+tools listed in its README and run the following command from the archive root:
+cargo build --release --locked --manifest-path Source/Cargo.toml
+
+JPEG decoding
+This software is based in part on the work of the Independent JPEG Group.
+See libjpeg-turbo-LICENSE.md and libjpeg-turbo-README.ijg.txt.
+
+SQLite
+SQLite is in the public domain. See https://sqlite.org/copyright.html.
+
+Fonts and other Rust dependencies
+The Inter and egui font licenses are in the files named Inter-* and egui-*.
+See Dependencies.html for the Rust dependency licenses and Upstream-notices.txt
+for additional original notices.

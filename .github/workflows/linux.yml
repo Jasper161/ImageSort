@@ -1,0 +1,134 @@
+name: Linux x64
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake nasm pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 btrfs-progs
+          rustup update stable --no-self-update
+          rustup component add --toolchain stable rustfmt clippy
+      - name: Check formatting and lint
+        run: |
+          cargo +stable fmt --manifest-path Source/Cargo.toml --check
+          cargo +stable clippy --release --locked --manifest-path Source/Cargo.toml --all-targets
+      - name: Build and test
+        run: |
+          cargo +stable build --release --locked --manifest-path Source/Cargo.toml
+          cargo +stable test --release --locked --manifest-path Source/Cargo.toml
+      - name: Test restored destinations on Btrfs subvolumes
+        run: |
+          work=$(mktemp -d)
+          mount_dir="$work/mount"
+          trap 'if mountpoint -q "$mount_dir"; then sudo umount "$mount_dir" || exit; fi; rm -rf "$work"' EXIT
+          mkdir "$mount_dir"
+          truncate -s 256M "$work/card.img"
+          mkfs.btrfs -q "$work/card.img"
+          sudo mount -o loop "$work/card.img" "$mount_dir"
+          sudo btrfs subvolume create "$mount_dir/source"
+          sudo btrfs subvolume create "$mount_dir/destination"
+          sudo chown "$(id -u):$(id -g)" "$mount_dir/source"
+          IMAGESORT_BTRFS_TEST="$mount_dir" cargo +stable test --release --locked \
+            --manifest-path Source/Cargo.toml import::tests::legacy_btrfs_destination_is_rejected_after_reload \
+            -- --exact --ignored
+
+  package-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - format: deb
+            image: rust:1.100-bookworm
+            script: build-linux-deb.sh
+          - format: arch
+            image: archlinux:base-devel
+            script: package-linux-arch.sh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native packages and an upgrade baseline
+        run: |
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,source=$PWD,target=/project" -w /project \
+            "${{ matrix.image }}" bash "scripts/${{ matrix.script }}" "Source/target/linux-dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.format }}-validation
+          path: Source/target/linux-dist
+          if-no-files-found: error
+
+  package-test:
+    needs: package-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: debian:12-slim
+          - format: deb
+            image: ubuntu:24.04
+          - format: arch
+            image: archlinux:base
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.format }}-validation
+          path: packages
+      - if: matrix.format == 'arch'
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-deb-validation
+          path: fixture
+      - name: Test installation, desktop launch, update and removal
+        run: |
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,source=$PWD,target=/project,readonly" \
+            "${{ matrix.image }}" bash -euc '
+              cd /project/packages
+              fixture=fixture.tar
+              if [[ "$1" == arch ]]; then fixture=/project/fixture/fixture.tar; fi
+              baseline=(baseline/*)
+              current=(current/*)
+              test "${#baseline[@]}:${#current[@]}" = 1:1
+              bash /project/scripts/test-linux-package.sh "$1" "${baseline[0]}" "${current[0]}" "$fixture"
+            ' _ "${{ matrix.format }}"
+
+  package-artifacts:
+    needs: [build-and-test, package-test]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-deb-validation
+          path: deb
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-arch-validation
+          path: arch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImageSort-linux-amd64-test-deb
+          path: deb/current/*.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImageSort-linux-x86_64-test-arch
+          path: arch/current/*.pkg.tar.zst
+          if-no-files-found: error

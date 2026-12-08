@@ -20,12 +20,12 @@ pub struct Journal {
 
 impl Journal {
     pub fn open(directory: &Path) -> io::Result<Self> {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let directory = prepare_private_directory(directory)?;
         #[cfg(windows)]
         fs::create_dir_all(directory)?;
         let mut options = OpenOptions::new();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options
@@ -44,7 +44,7 @@ impl Journal {
             ))
         })?;
         let db_path = directory.join("import.sqlite3");
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let db = {
             use rusqlite::OpenFlags;
             options.open(&db_path)?;
@@ -593,7 +593,7 @@ impl Journal {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn prepare_private_directory(directory: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
@@ -766,6 +766,9 @@ pub fn location() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")));
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
     let base = base
         .filter(|path| path.is_absolute())
         .ok_or_else(|| io::Error::other("Could not find the local application state directory"))?;

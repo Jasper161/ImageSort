@@ -1,5 +1,5 @@
-use std::ffi::OsStr;
-use std::fs::{self, File, Metadata, OpenOptions, ReadDir};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::windows::{
@@ -82,8 +82,8 @@ impl Root {
 }
 
 impl Directory {
-    pub fn entries(&self) -> io::Result<ReadDir> {
-        fs::read_dir(&self.path)
+    pub fn entries(&self) -> io::Result<impl Iterator<Item = io::Result<OsString>> + use<>> {
+        Ok(fs::read_dir(&self.path)?.map(|entry| entry.map(|e| e.file_name())))
     }
 
     pub fn inspect(&self, name: &OsStr, include_files: bool) -> io::Result<Option<Entry>> {

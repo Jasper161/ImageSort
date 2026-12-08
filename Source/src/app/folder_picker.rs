@@ -963,12 +963,24 @@ fn drives() -> Vec<Drive> {
     drives
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 fn drives() -> Vec<Drive> {
-    vec![Drive {
+    let mut drives = vec![Drive {
         path: PathBuf::from("/"),
         kind: DriveKind::Local,
-    }]
+    }];
+    if let Ok(entries) = fs::read_dir("/Volumes") {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                drives.push(Drive {
+                    path: entry.path(),
+                    kind: DriveKind::Local,
+                });
+            }
+        }
+    }
+    drives.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    drives
 }
 
 #[cfg(test)]

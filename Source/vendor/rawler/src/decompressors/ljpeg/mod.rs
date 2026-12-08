@@ -1,3 +1,4 @@
+// Modified from Rawler 0.8.0 for ImageSort on 2026-11-25.
 //! Lossless JPEG (LJPEG) decompressor.
 
 use crate::bits::Endian;

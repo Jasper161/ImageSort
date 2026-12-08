@@ -38,6 +38,26 @@ pub fn available_memory() -> Option<u64> {
     (success != 0).then_some(status.ullAvailPhys)
 }
 
+#[cfg(target_os = "macos")]
+fn total_memory() -> Option<u64> {
+    unsafe extern "C" {
+        fn imagesort_total_memory() -> u64;
+    }
+    // NSProcessInfo returns the installed memory in bytes.
+    let bytes = unsafe { imagesort_total_memory() };
+    (bytes != 0).then_some(bytes)
+}
+
+#[cfg(target_os = "macos")]
+pub fn available_memory() -> Option<u64> {
+    unsafe extern "C" {
+        fn imagesort_available_memory() -> u64;
+    }
+    // The native helper returns zero if Mach cannot supply VM statistics.
+    let bytes = unsafe { imagesort_available_memory() };
+    (bytes != 0).then_some(bytes)
+}
+
 #[cfg(target_os = "linux")]
 fn total_memory() -> Option<u64> {
     meminfo("MemTotal:")
