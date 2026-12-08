@@ -6,23 +6,23 @@ ImageSort is a desktop app for Windows and Linux, with an experimental Apple Sil
 
 Use Windows 10 or later on x64 with a Direct3D 12-capable GPU and driver. The installer is tested on Windows Server 2025 x64 in CI.
 
-1. If a Windows package is listed under **Assets** on the [Releases page](https://github.com/Jasper161/ImageSort/releases), download `ImageSort-<version>-windows-x64-setup.exe`.
+1. If a Windows package is listed under **Assets** on the [Releases page](https://github.com/Jasper161/ImageSort-public/releases), download `ImageSort-<version>-windows-x64-setup.exe`.
 2. Double-click the setup file and follow the prompts. Setup installs ImageSort for your Windows account and requires no administrator privileges.
 3. Open **ImageSort** from the **Start** menu. To uninstall, use **Settings → Apps → Installed apps**.
 
-For a portable copy, extract `ImageSort-<version>-windows-x64-portable.zip` and open `imagesort.exe`. Both versions use your account's ImageSort settings and import history. Windows SmartScreen may show a warning for a new download. Until release packages are available, successful runs of the [Windows build](.github/workflows/windows.yml) provide unsigned development packages under **Artifacts**.
+For a portable copy, extract `ImageSort-<version>-windows-x64-portable.zip` and open `imagesort.exe`. Both versions use your account's ImageSort settings and import history. Windows SmartScreen may show a warning for a new download. Until release packages are available, successful runs of the [Windows build](https://github.com/Jasper161/ImageSort-public/actions/workflows/windows.yml) provide unsigned development packages under **Artifacts**.
 
 ## Install on macOS (experimental)
 
 The Apple Silicon build uses Metal. CI tests the installer on macOS 15. Support for older macOS versions has yet to be verified.
 
-If the [Releases page](https://github.com/Jasper161/ImageSort/releases) lists `ImageSort-<version>-macOS-arm64.pkg` under **Assets**, download and open it, then launch **ImageSort** from **Applications**. If the package is unavailable, see the [macOS build instructions](docs/development.md#macos-apple-silicon).
+If the [Releases page](https://github.com/Jasper161/ImageSort-public/releases) lists `ImageSort-<version>-macOS-arm64.pkg` under **Assets**, download and open it, then launch **ImageSort** from **Applications**. If the package is unavailable, see the [macOS build instructions](docs/development.md#macos-apple-silicon).
 
 ## Install on Linux
 
 Use an x86_64 desktop with X11 or Wayland and a Vulkan or OpenGL driver. Source traversal needs Linux 5.6 or newer and a mounted `/proc`.
 
-Download the package under **Assets** on the [Releases page](https://github.com/Jasper161/ImageSort/releases) when available. For development builds, download and extract the test artifact for your distribution from a successful [Linux Actions run](https://github.com/Jasper161/ImageSort/actions/workflows/linux.yml). Run the installation command in the download folder with the version and revision from the package filename.
+Download the package under **Assets** on the [Releases page](https://github.com/Jasper161/ImageSort-public/releases) when available. For development builds, download and extract the test artifact for your distribution from a successful [Linux Actions run](https://github.com/Jasper161/ImageSort-public/actions/workflows/linux.yml). Run the installation command in the download folder with the version and revision from the package filename.
 
 | Distribution | Install or update | Uninstall |
 | --- | --- | --- |
