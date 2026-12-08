@@ -14,7 +14,8 @@ trap 'rm -rf "$work"' EXIT
 
 # Resolve the actual ELF imports from the staged package.
 root="$work/debian/imagesort"
-bash scripts/install-linux-payload.sh "$executable" "$root" usr/share/doc/imagesort
+bash scripts/install-linux-payload.sh "$executable" "$root" usr/share/licenses/imagesort
+install -Dm644 LICENSE "$root/usr/share/doc/imagesort/copyright"
 cat > "$work/debian/control" <<'EOF'
 Source: imagesort
 Section: graphics

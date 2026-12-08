@@ -121,7 +121,7 @@ The Debian build uses Rust 1.100 and Bookworm's glibc 2.36. The packaging script
 
 Both packages install the same `imagesort.desktop`, window ID and 256px icon extracted from `Source/assets/imagesort.ico`. The recipes explicitly declare the libraries loaded by name for X11, Wayland and wgpu, including `libxkbcommon-x11-0` on Debian or Ubuntu, `libxkbcommon-x11` on Arch, and the Vulkan and EGL loaders. The user's graphics driver supplies the Vulkan or OpenGL implementation. `xdg-utils` supplies `xdg-open` for **Show file location**.
 
-The builds use the shared license generator. Debian installs the package license and dependency report in `/usr/share/doc/imagesort`. Arch installs them in `/usr/share/licenses/imagesort`.
+The builds use the shared license generator and install the license bundle in `/usr/share/licenses/imagesort`. The Debian package also provides `/usr/share/doc/imagesort/copyright`.
 
 | Desktop | File chooser for **Save as…** |
 | --- | --- |

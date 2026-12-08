@@ -7,6 +7,7 @@ current=$(realpath "$3")
 fixture=$(realpath "$4")
 desktop=/usr/share/applications/imagesort.desktop
 icon=/usr/share/icons/hicolor/256x256/apps/imagesort.png
+licenses=/usr/share/licenses/imagesort
 state=/tmp/imagesort-installer-fixture
 user=imagesort-test
 test ! -e "$state"
@@ -16,7 +17,6 @@ cat /etc/os-release
 
 case "$format" in
     deb)
-        licenses=/usr/share/doc/imagesort
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
         install_package() { apt-get install -y --no-install-recommends "$1"; }
@@ -25,7 +25,6 @@ case "$format" in
         remove_package() { apt-get purge -y imagesort; }
         ;;
     arch)
-        licenses=/usr/share/licenses/imagesort
         # pacman -U can resolve repository dependencies after a full sync.
         pacman -Syu --noconfirm
         install_package() { pacman -U --noconfirm "$1"; }
@@ -73,7 +72,11 @@ case "$format" in
 esac
 test -f /usr/share/xdg-desktop-portal/portals/gtk.portal
 desktop-file-validate "$desktop"
-cmp "$licenses/ImageSort-LICENSE.txt" "$(dirname "$0")/../LICENSE"
+source_license="$(dirname "$0")/../LICENSE"
+cmp "$licenses/ImageSort-LICENSE.txt" "$source_license"
+if [[ "$format" == deb ]]; then
+    cmp /usr/share/doc/imagesort/copyright "$source_license"
+fi
 
 useradd --create-home "$user"
 home=$(getent passwd "$user" | cut -d: -f6)
