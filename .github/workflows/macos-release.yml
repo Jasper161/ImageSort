@@ -8,18 +8,18 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  build:
     uses: ./.github/workflows/macos.yml
 
   publish-installer:
-    needs: build-and-test
+    needs: build
     runs-on: macos-15
     timeout-minutes: 45
     environment: macos-release
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.build-and-test.outputs.version }}
+      VERSION: ${{ needs.build.outputs.version }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
       - name: Check release version

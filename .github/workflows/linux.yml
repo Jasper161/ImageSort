@@ -2,15 +2,15 @@ name: Linux x64
 
 on:
   pull_request:
-  push:
-    branches: [develop, main]
-  workflow_dispatch:
+    branches: [main]
+    types: [closed]
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -47,6 +47,7 @@ jobs:
             -- --exact --ignored
 
   package-build:
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:

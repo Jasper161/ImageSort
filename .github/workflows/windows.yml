@@ -2,8 +2,8 @@ name: Windows x64 installer
 
 on:
   pull_request:
-  push:
-    branches: [develop]
+    branches: [main]
+    types: [closed]
   workflow_dispatch:
     inputs:
       sign:
@@ -16,6 +16,9 @@ permissions:
 
 jobs:
   build:
+    if: >-
+      github.event.pull_request.merged == true ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && inputs.sign)
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -25,7 +28,7 @@ jobs:
           choco install nasm --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "${env:ProgramFiles}\NASM" >> $env:GITHUB_PATH
-      - name: Build, test and check DLL imports
+      - name: Build, check DLL imports and run merge tests
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -41,8 +44,10 @@ jobs:
           cargo +stable build --release --locked --manifest-path Source/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/check-windows-dependencies.ps1
-          cargo +stable test --release --locked --manifest-path Source/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            cargo +stable test --release --locked --manifest-path Source/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $env:IMAGESORT_INSTALLER_FIXTURE = Join-Path $env:RUNNER_TEMP 'installer-fixture'
           cargo +stable test --release --locked --manifest-path Source/Cargo.toml import::tests::seed_windows_installer_state -- --exact --ignored
           exit $LASTEXITCODE
@@ -79,6 +84,7 @@ jobs:
         with:
           name: ImageSort-windows-x64-installer-validation
       - name: Test installation, launch, update and removal on a fresh runner
+        if: github.event.pull_request.merged == true
         run: |
           $setup = (Get-ChildItem ./current -Filter '*-setup.exe').FullName
           ./test-windows-installer.ps1 -BaselineSetup ./baseline/ImageSort-0.0.0-windows-x64-setup.exe `

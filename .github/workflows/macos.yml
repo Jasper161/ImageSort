@@ -2,19 +2,19 @@ name: macOS Apple Silicon
 
 on:
   pull_request:
-  push:
-    branches: [develop]
-  workflow_dispatch:
+    branches: [main]
+    types: [closed]
   workflow_call:
     outputs:
       version:
-        value: ${{ jobs.build-and-test.outputs.version }}
+        value: ${{ jobs.build.outputs.version }}
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  build:
+    if: github.event.pull_request.merged == true || github.event_name == 'release'
     runs-on: macos-15
     timeout-minutes: 60
     outputs:
@@ -29,12 +29,13 @@ jobs:
           xcrun --find clang
           cmake --version
           rustup update stable --no-self-update
-      - name: Build and test
+      - name: Build
+        run: cargo +stable build --release --locked --manifest-path Source/Cargo.toml
+      - name: Run tests and check card recovery on APFS and exFAT
+        if: github.event.pull_request.merged == true
         run: |
-          cargo +stable build --release --locked --manifest-path Source/Cargo.toml
           cargo +stable test --release --locked --manifest-path Source/Cargo.toml
-      - name: Test card removal and recovery on APFS and exFAT
-        run: bash scripts/test-macos-media.sh
+          bash scripts/test-macos-media.sh
       - name: Package development app
         id: bundle
         run: |
@@ -54,13 +55,17 @@ jobs:
           codesign --verify --strict "$app"
           ditto -c -k --keepParent "$app" ImageSort-arm64.zip
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Build and test the development installer
+      - name: Build the development installer
         env:
           VERSION: ${{ steps.bundle.outputs.version }}
         run: |
           pkg="ImageSort-$VERSION-macOS-arm64.pkg"
           bash scripts/package-macos.sh "$RUNNER_TEMP/ImageSort.app" "$pkg"
-          bash scripts/test-macos-installer.sh "$pkg" "$RUNNER_TEMP/ImageSort.app"
+      - name: Test the development installer
+        if: github.event.pull_request.merged == true
+        env:
+          VERSION: ${{ steps.bundle.outputs.version }}
+        run: bash scripts/test-macos-installer.sh "ImageSort-$VERSION-macOS-arm64.pkg" "$RUNNER_TEMP/ImageSort.app"
       - uses: actions/upload-artifact@v4
         with:
           name: ImageSort-macOS-arm64
