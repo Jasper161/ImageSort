@@ -59,12 +59,14 @@ fn settings_dialog_applies_all_drafts_on_confirmation_and_discards_cancelled_cha
                     let response = settings::show(
                         ctx,
                         draft,
-                        active.get(),
-                        active_mode.get(),
-                        active.get().ram_saving.unwrap_or(false),
-                        !pending,
-                        pending,
-                        None,
+                        settings::DialogContext {
+                            applied: active.get(),
+                            source_mode: active_mode.get(),
+                            ram_saving: active.get().ram_saving.unwrap_or(false),
+                            can_edit: !pending,
+                            saving: pending,
+                            cache_usage: None,
+                        },
                     );
                     if let Some(settings) = response.apply {
                         requested.set(Some((settings, draft.photo_mode)));

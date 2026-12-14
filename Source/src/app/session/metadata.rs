@@ -6,6 +6,8 @@ use crate::ui as chrome;
 
 use super::Session;
 
+type MetadataField = (&'static str, &'static str, &'static str);
+
 impl Session {
     pub(super) fn show_metadata(&mut self, ctx: &egui::Context, controls: bool) {
         let colors = chrome::palette(ctx);
@@ -165,7 +167,7 @@ impl Session {
                             metadata_field(ui, language.text("Bit depth", "Bittiefe"), &bit_depth);
                         }
                         if let Some(preview) = &self.preview {
-                            let groups: [(&str, &[(&str, &str, &str)]); 4] = [
+                            let groups: [(&str, &[MetadataField]); 4] = [
                                 (
                                     language.text("Camera", "Kamera"),
                                     &[

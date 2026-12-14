@@ -1435,7 +1435,7 @@ fn review_layout_and_latest_skip_survive_reopening_the_journal() {
         .decision(&key, review.skip_history.last().unwrap(), Decision::Unskip)
         .unwrap();
     let review = journal.open_review(&folder).unwrap();
-    assert_eq!(review.skip_history, [first_id.clone()]);
+    assert_eq!(review.skip_history, std::slice::from_ref(&first_id));
     assert_eq!(review.skipped, [first_id].into());
     assert!(review.viewed.contains(&second_id));
 }

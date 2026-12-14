@@ -810,10 +810,11 @@ impl ImageSort {
                 } else if needs_originals == 0 {
                     ui.weak(language.text("Waiting for card reads to finish…", "Laufende Kartenzugriffe werden beendet…"));
                 }
-                if ui.add_enabled(controls, egui::Button::new(language.text("Resume card access", "Zugriffe fortsetzen"))).clicked() {
-                    if self.send(Command::ResumeSource) {
-                        self.release_ready = false;
-                    }
+                if ui.add_enabled(controls, egui::Button::new(language.text("Resume card access", "Zugriffe fortsetzen")))
+                    .clicked()
+                    && self.send(Command::ResumeSource)
+                {
+                    self.release_ready = false;
                 }
             } else if online {
                 if ui.add_enabled(controls && needs_originals == 0, egui::Button::new(language.text("Release card", "Karte freigeben")))
@@ -1152,7 +1153,10 @@ impl eframe::App for ImageSort {
                 Some(welcome::Action::Settings) => {
                     self.settings_dialog = Some(settings::Dialog::new(self.settings));
                 }
-                Some(welcome::Action::Workspace) => {
+                Some(action @ (welcome::Action::Review | welcome::Action::Workspace)) => {
+                    if action == welcome::Action::Review {
+                        self.switch_tab(ctx, Tab::Review);
+                    }
                     self.startup = welcome::Startup::Workspace;
                     ctx.request_repaint();
                 }
@@ -1252,14 +1256,17 @@ impl eframe::App for ImageSort {
             let dialog = settings::show(
                 ctx,
                 draft,
-                self.settings,
-                source_mode,
-                self.ram_saving,
-                self.importer.is_some() && !self.settings_pending,
-                self.settings_pending,
-                self.disk_cache
-                    .as_ref()
-                    .and_then(|cache| cache.used_bytes()),
+                settings::DialogContext {
+                    applied: self.settings,
+                    source_mode,
+                    ram_saving: self.ram_saving,
+                    can_edit: self.importer.is_some() && !self.settings_pending,
+                    saving: self.settings_pending,
+                    cache_usage: self
+                        .disk_cache
+                        .as_ref()
+                        .and_then(|cache| cache.used_bytes()),
+                },
             );
             if let Some(settings) = dialog.apply {
                 if settings == self.settings {

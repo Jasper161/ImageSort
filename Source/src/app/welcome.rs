@@ -38,6 +38,7 @@ impl Startup {
 pub(super) enum Action {
     Choose(FolderKind),
     Settings,
+    Review,
     Workspace,
 }
 
@@ -99,17 +100,12 @@ impl Screen<'_> {
         } else {
             32
         };
-        let show_back = self.returning || self.source.is_some() && self.destination.is_none();
         egui::CentralPanel::default()
             .frame(chrome::panel(colors.viewer, margin, 12))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if show_back {
-                        let label = if self.returning {
-                            language.text("Back to workspace", "Zurück zur Arbeitsansicht")
-                        } else {
-                            language.text("Continue to review", "Weiter zur Sichtung")
-                        };
+                    if self.returning {
+                        let label = language.text("Back to workspace", "Zurück zur Arbeitsansicht");
                         if chrome::button(ui, self.controls, chrome::ButtonKind::Secondary, label, 148.0, "").clicked() {
                             action = Some(Action::Workspace);
                         }
@@ -121,9 +117,9 @@ impl Screen<'_> {
                     });
                 });
                 let available_height = ui.available_height();
-                let compact = available_height < 300.0;
-                let content_height = if compact { 192.0 } else { 300.0 };
-                let status_space = if show_back || self.validating { 42.0 } else { 0.0 };
+                let compact = available_height < 360.0;
+                let content_height = if compact { 236.0 } else { 352.0 };
+                let status_space = if self.validating { 42.0 } else { 0.0 };
                 let cards_top_space = ((available_height - content_height - status_space) * 0.46).max(4.0);
                 let intro_space = if compact { 32.0 } else { 70.0 };
                 let title_size = if compact { 24.0 } else { 34.0 };
@@ -168,6 +164,28 @@ impl Screen<'_> {
                                     if folder_button(ui, button_size, path, enabled, title, caption) {
                                         action = Some(Action::Choose(kind));
                                     }
+                                }
+                            },
+                        );
+                        ui.add_space(if compact { 6.0 } else { 14.0 });
+                        let hint = if self.source.is_some() {
+                            language.text("Continue to review", "Weiter zur Sichtung")
+                        } else {
+                            language.text("Choose a source first", "Wähle zuerst eine Quelle")
+                        };
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, chrome::CONTROL_HEIGHT),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if chrome::button(
+                                    ui,
+                                    self.controls && self.source.is_some(),
+                                    chrome::ButtonKind::Keep,
+                                    language.text("Continue", "Weiter"),
+                                    180.0,
+                                    hint,
+                                ).clicked() {
+                                    action = Some(Action::Review);
                                 }
                             },
                         );
@@ -321,106 +339,145 @@ fn onboarding_waits_for_restore_and_leaves_once_folders_are_ready() {
 }
 
 #[test]
-fn welcome_controls_fit_and_open_the_requested_dialog_at_minimum_size() {
+fn welcome_controls_fit_and_trigger_the_expected_actions() {
     use crate::theme::Theme;
 
-    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 360.0));
+    let minimum = egui::Vec2::from(crate::MIN_WINDOW_SIZE);
     for theme in Theme::ALL {
         for language in [Language::German, Language::English] {
             let ctx = egui::Context::default();
             chrome::install(&ctx);
             theme.apply(&ctx);
-            let returning = theme == Theme::Light;
-            let screen = Screen {
-                language,
-                source: returning.then(|| Path::new("source")),
-                destination: returning.then(|| Path::new("destination")),
-                destination_enabled: true,
-                controls: true,
-                validating: false,
-                returning,
-                error: None,
-            };
-            let frame = |events| {
-                let mut action = None;
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(bounds),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| action = screen.show(ctx),
-                );
-                (output, action)
-            };
-            frame(vec![]);
-            let (output, _) = frame(vec![]);
-            let heading =
-                language.text("Review and import photos", "Fotos sichten und importieren");
-            let intro_bottom = output
-                .shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.job.text == heading => {
-                        let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
-                        assert!(
-                            clipped.clip_rect.contains_rect(rect),
-                            "{heading} is clipped"
-                        );
-                        Some(rect.bottom())
-                    }
-                    _ => None,
-                })
-                .expect("welcome heading");
-            for (label, expected) in [
-                (
-                    language.text("Choose source", "Quelle wählen"),
-                    Action::Choose(FolderKind::Source),
-                ),
-                (
-                    language.text("Choose destination", "Ziel wählen"),
-                    Action::Choose(FolderKind::Destination),
-                ),
-                (language.text("Settings", "Einstellungen"), Action::Settings),
-            ]
-            .into_iter()
-            .chain(returning.then_some((
-                language.text("Back to workspace", "Zurück zur Arbeitsansicht"),
-                Action::Workspace,
-            ))) {
-                let pos = output
+            let logo = ctx.load_texture(
+                "title bar logo",
+                egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            );
+            for (has_source, returning, size) in [
+                (false, false, minimum),
+                (true, false, minimum),
+                (true, true, minimum),
+                (true, false, egui::vec2(1280.0, 800.0)),
+            ] {
+                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let screen = Screen {
+                    language,
+                    source: has_source.then(|| Path::new("source")),
+                    destination: returning.then(|| Path::new("destination")),
+                    destination_enabled: true,
+                    controls: true,
+                    validating: false,
+                    returning,
+                    error: None,
+                };
+                let frame = |events| {
+                    let mut action = None;
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(bounds),
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            super::title_bar::show(ctx, &logo);
+                            action = screen.show(ctx);
+                        },
+                    );
+                    (output, action)
+                };
+                frame(vec![]);
+                let (output, _) = frame(vec![]);
+                let heading =
+                    language.text("Review and import photos", "Fotos sichten und importieren");
+                let intro_bottom = output
                     .shapes
                     .iter()
                     .find_map(|clipped| match &clipped.shape {
-                        egui::Shape::Text(text) if text.galley.job.text == label => {
+                        egui::Shape::Text(text) if text.galley.job.text == heading => {
                             let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
                             assert!(
-                                bounds.contains_rect(rect) && clipped.clip_rect.contains_rect(rect),
-                                "{label} is clipped"
+                                clipped.clip_rect.contains_rect(rect),
+                                "{heading} is clipped"
                             );
-                            Some(rect.center())
+                            Some(rect.bottom())
                         }
                         _ => None,
                     })
-                    .unwrap_or_else(|| panic!("missing {label}"));
-                if expected == Action::Workspace {
-                    assert!(pos.x < bounds.center().x && pos.y < bounds.top() + 48.0);
-                }
-                if matches!(expected, Action::Choose(_)) {
-                    assert!(intro_bottom < pos.y);
-                }
-                frame(vec![egui::Event::PointerMoved(pos)]);
-                let pointer = |pressed| egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
+                    .expect("welcome heading");
+                let button_rect = |pos| {
+                    output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            egui::Shape::Rect(shape) if shape.rect.contains(pos) => {
+                                Some(shape.rect)
+                            }
+                            _ => None,
+                        })
+                        .min_by(|a, b| a.area().total_cmp(&b.area()))
+                        .expect("button background")
                 };
-                assert!(frame(vec![pointer(true)]).1.is_none());
-                assert!(
-                    frame(vec![pointer(false)]).1 == Some(expected),
-                    "{label} did not open its dialog"
-                );
+                let mut cards = egui::Rect::NOTHING;
+                for (label, expected) in [
+                    (
+                        language.text("Choose source", "Quelle wählen"),
+                        Action::Choose(FolderKind::Source),
+                    ),
+                    (
+                        language.text("Choose destination", "Ziel wählen"),
+                        Action::Choose(FolderKind::Destination),
+                    ),
+                    (language.text("Settings", "Einstellungen"), Action::Settings),
+                    (language.text("Continue", "Weiter"), Action::Review),
+                ]
+                .into_iter()
+                .chain(returning.then_some((
+                    language.text("Back to workspace", "Zurück zur Arbeitsansicht"),
+                    Action::Workspace,
+                ))) {
+                    let pos = output
+                        .shapes
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text) if text.galley.job.text == label => {
+                                let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                                assert!(
+                                    bounds.contains_rect(rect)
+                                        && clipped.clip_rect.contains_rect(rect),
+                                    "{label} is clipped"
+                                );
+                                Some(rect.center())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {label}"));
+                    if expected == Action::Workspace {
+                        assert!(pos.x < bounds.center().x && pos.y < intro_bottom);
+                    }
+                    if matches!(expected, Action::Choose(_)) {
+                        assert!(intro_bottom < pos.y);
+                        cards = cards.union(button_rect(pos));
+                    }
+                    if expected == Action::Review {
+                        let button = button_rect(pos);
+                        assert!(button.top() > cards.bottom());
+                        assert!((button.right() - cards.right()).abs() < 2.0);
+                        assert!(bounds.contains_rect(button));
+                    }
+                    frame(vec![egui::Event::PointerMoved(pos)]);
+                    let pointer = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    assert!(frame(vec![pointer(true)]).1.is_none());
+                    let enabled = expected != Action::Review || has_source;
+                    assert!(
+                        frame(vec![pointer(false)]).1 == enabled.then_some(expected),
+                        "{label} triggered an unexpected action"
+                    );
+                }
             }
         }
     }

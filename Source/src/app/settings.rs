@@ -266,16 +266,24 @@ pub(super) struct Response {
     pub close: bool,
 }
 
-pub(super) fn show(
-    ctx: &egui::Context,
-    dialog: &mut Dialog,
-    applied: Settings,
-    source_mode: Option<PhotoMode>,
-    ram_saving: bool,
-    can_edit: bool,
-    saving: bool,
-    cache_usage: Option<u64>,
-) -> Response {
+pub(super) struct DialogContext {
+    pub applied: Settings,
+    pub source_mode: Option<PhotoMode>,
+    pub ram_saving: bool,
+    pub can_edit: bool,
+    pub saving: bool,
+    pub cache_usage: Option<u64>,
+}
+
+pub(super) fn show(ctx: &egui::Context, dialog: &mut Dialog, context: DialogContext) -> Response {
+    let DialogContext {
+        applied,
+        source_mode,
+        ram_saving,
+        can_edit,
+        saving,
+        cache_usage,
+    } = context;
     let language = applied.language;
     let colors = chrome::palette(ctx);
     if can_edit {
@@ -530,12 +538,14 @@ fn settings_tabs_fit_the_minimum_window_in_every_theme_and_language() {
                             show(
                                 ctx,
                                 &mut dialog,
-                                applied,
-                                Some(PhotoMode::Hybrid),
-                                false,
-                                true,
-                                false,
-                                Some(0),
+                                DialogContext {
+                                    applied,
+                                    source_mode: Some(PhotoMode::Hybrid),
+                                    ram_saving: false,
+                                    can_edit: true,
+                                    saving: false,
+                                    cache_usage: Some(0),
+                                },
                             );
                         },
                     )

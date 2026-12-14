@@ -287,6 +287,11 @@ fn imported_grid_loads_thumbnails_and_opens_the_selected_photo_on_double_click()
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     };
+    // All three photos fit in one row. Neither vertical key should move the selection.
+    for arrow in [egui::Key::ArrowUp, egui::Key::ArrowDown] {
+        assert!(!frame(&mut session, vec![key(arrow)]).0);
+        assert_eq!(session.current(), Some(PhotoId(1)));
+    }
     assert!(!frame(&mut session, vec![key(egui::Key::ArrowRight)]).0);
     assert_eq!(session.current(), Some(PhotoId(2)));
     assert!(frame(&mut session, vec![key(egui::Key::Enter)]).0);

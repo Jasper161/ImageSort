@@ -94,11 +94,11 @@ impl Session {
                         if let Some(direction) = direction {
                             let current = self.filmstrip_row(current).unwrap_or(0);
                             let last = count - 1;
-                            let next = if direction == columns as isize
-                                && current / columns == last / columns
-                            {
-                                current
-                            } else if direction == -(columns as isize) && current < columns {
+                            let past_last_row = direction == columns as isize
+                                && current / columns == last / columns;
+                            let before_first_row =
+                                direction == -(columns as isize) && current < columns;
+                            let next = if past_last_row || before_first_row {
                                 current
                             } else {
                                 current.saturating_add_signed(direction).min(last)
